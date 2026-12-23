@@ -140,9 +140,24 @@ pub fn all_windows(apps: &[App]) -> (Vec<Window>, Vec<CgWindow>) {
     (wins, cg)
 }
 
+/// The one Space a window is on, if it is on exactly one.
+pub fn space_of(w: &Window) -> Option<i64> {
+    match server::spaces_of(w.wid)[..] {
+        [space] => Some(space),
+        _ => None,
+    }
+}
+
+/// Starts an instant switch to the Space of `w`, if that is another Space: the Space the
+/// swipe heads for. Call `focus` once it is current, so the window server does not start its
+/// own slide while the Dock is still switching.
+pub fn swipe_to_space(w: &Window) -> Option<i64> {
+    let space = space_of(w)?;
+    swipe::to_space(space).then_some(space)
+}
+
 /// Brings a window forward, switching Space, unhiding its app or restoring it as needed.
-/// With `instant`, a window on another Space is reached by a swipe without the slide.
-pub fn focus(w: &Window, instant: bool) {
+pub fn focus(w: &Window) {
     let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid) else {
         return;
     };
@@ -151,9 +166,6 @@ pub fn focus(w: &Window, instant: bool) {
     }
     if w.minimized {
         ax::set_bool(&w.el, "AXMinimized", false);
-    }
-    if instant && let [space] = server::spaces_of(w.wid)[..] {
-        swipe::to_space(space);
     }
     if !server::bring_forward(w.pid, w.wid) {
         #[allow(deprecated)]

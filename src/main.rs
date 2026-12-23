@@ -93,7 +93,17 @@ fn focus(wid: u32, instant: bool) {
     let (wins, _) = windows::all_windows(&apps);
     match wins.iter().find(|w| w.wid == wid) {
         Some(w) => {
-            let took = time_space_change(|| windows::focus(w, instant));
+            // As the switcher does: swipe, wait for the Space, then bring the window forward.
+            let mut swiped = false;
+            let took = time_space_change(windows::space_of(w), || {
+                swiped = instant && windows::swipe_to_space(w).is_some();
+                if !swiped {
+                    windows::focus(w);
+                }
+            });
+            if swiped {
+                windows::focus(w);
+            }
             println!("focused {wid}; {}", space_change(took));
         }
         None => {
@@ -110,7 +120,7 @@ fn space_jump(n: usize) {
         std::process::exit(1);
     };
     let mut posted = false;
-    let took = time_space_change(|| posted = swipe::to_space(sp.id));
+    let took = time_space_change(Some(sp.id), || posted = swipe::to_space(sp.id));
     if !posted {
         eprintln!("flit: no swipe posted (Space {n} is current, or more than one display)");
         std::process::exit(1);
@@ -121,19 +131,24 @@ fn space_jump(n: usize) {
 /// Longest wait for the Space change notification.
 const SPACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Runs `f`, then the run loop until macOS posts that the active Space changed or
-/// `SPACE_TIMEOUT` passes. The time from the start of `f` to the notification, if it came.
-fn time_space_change(f: impl FnOnce()) -> Option<std::time::Duration> {
+/// Runs `f`, then the run loop until macOS posts that the active Space changed with `target`
+/// current, or `SPACE_TIMEOUT` passes. The time from the start of `f` to that notification;
+/// `None` without waiting if `target` is unknown or already current.
+fn time_space_change(target: Option<i64>, f: impl FnOnce()) -> Option<std::time::Duration> {
     use objc2_app_kit::{
         NSApplication, NSEventMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
     };
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotification, NSOperationQueue};
     use std::cell::Cell;
     use std::rc::Rc;
+    let Some(target) = target.filter(|&t| !server::is_current(t)) else {
+        f();
+        return None;
+    };
     let seen: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
     let s = seen.clone();
     let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
-        if s.get().is_none() {
+        if s.get().is_none() && server::is_current(target) {
             s.set(Some(std::time::Instant::now()));
         }
     });
@@ -174,6 +189,9 @@ fn time_space_change(f: impl FnOnce()) -> Option<std::time::Duration> {
 fn space_change(took: Option<std::time::Duration>) -> String {
     match took {
         Some(d) => format!("space changed after {:.1} ms", d.as_secs_f64() * 1e3),
-        None => format!("no space change within {} s", SPACE_TIMEOUT.as_secs()),
+        None => format!(
+            "no space change seen (within {} s)",
+            SPACE_TIMEOUT.as_secs()
+        ),
     }
 }

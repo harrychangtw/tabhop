@@ -42,16 +42,25 @@ pub fn to_space(target: i64) -> bool {
     }
 }
 
-/// Swipes `steps` Spaces in `dir` on the display under the pointer. False if macOS refused
-/// an event, or the event format is not the one this layout was built for.
+/// Swipes `steps` Spaces in `dir` on the display under the pointer. Every event is built
+/// before the first is posted, so a failure posts nothing rather than half a gesture. False
+/// if an event could not be built, or the event format is not the one this layout was built
+/// for.
 pub fn jump(dir: Dir, steps: usize) -> bool {
     let sign = sign(dir, natural_scrolling());
-    (0..steps).all(|_| {
-        // The Dock needs all three phases; with two, Mission Control stops responding.
-        [PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED]
-            .into_iter()
-            .all(|phase| post(phase, sign))
-    })
+    // The Dock needs all three phases; with two, Mission Control stops responding.
+    let one: Option<Vec<Cf>> = [PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED]
+        .into_iter()
+        .map(|phase| phase_events(phase, sign))
+        .collect::<Option<Vec<[Cf; 2]>>>()
+        .map(|v| v.into_iter().flatten().collect());
+    let Some(one) = one else { return false };
+    for _ in 0..steps {
+        for ev in &one {
+            unsafe { CGEventPost(kCGSessionEventTap, ev.0 as CGEventRef) };
+        }
+    }
+    true
 }
 
 // Private CGEvent fields and values of a Dock swipe.
@@ -99,10 +108,10 @@ fn natural_scrolling() -> bool {
     !valid || natural
 }
 
-/// Posts one phase: the Dock-control event with its IOHID payload, then the plain gesture
-/// event without which the Dock ignores it.
-fn post(phase: u8, sign: f64) -> bool {
-    let Some(ev) = new_event() else { return false };
+/// One phase, in posting order: the Dock-control event with its IOHID payload, then the
+/// plain gesture event without which the Dock ignores it.
+fn phase_events(phase: u8, sign: f64) -> Option<[Cf; 2]> {
+    let ev = new_event()?;
     unsafe {
         CGEventSetIntegerValueField(ev.0 as CGEventRef, FIELD_TYPE, TYPE_DOCK_CONTROL);
         CGEventSetIntegerValueField(ev.0 as CGEventRef, FIELD_HID_TYPE, HID_DOCK_SWIPE);
@@ -122,18 +131,10 @@ fn post(phase: u8, sign: f64) -> bool {
             CGEventSetDoubleValueField(ev.0 as CGEventRef, FIELD_VEL_X, sign * FLING);
         }
     }
-    let Some(dock) = augmented(&ev) else {
-        return false;
-    };
-    let Some(gesture) = new_event() else {
-        return false;
-    };
-    unsafe {
-        CGEventSetIntegerValueField(gesture.0 as CGEventRef, FIELD_TYPE, TYPE_GESTURE);
-        CGEventPost(kCGSessionEventTap, dock.0 as CGEventRef);
-        CGEventPost(kCGSessionEventTap, gesture.0 as CGEventRef);
-    }
-    true
+    let dock = augmented(&ev)?;
+    let gesture = new_event()?;
+    unsafe { CGEventSetIntegerValueField(gesture.0 as CGEventRef, FIELD_TYPE, TYPE_GESTURE) };
+    Some([dock, gesture])
 }
 
 fn new_event() -> Option<Cf> {

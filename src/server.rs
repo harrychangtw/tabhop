@@ -109,6 +109,11 @@ pub fn displays() -> Vec<Display> {
         .collect()
 }
 
+/// Whether `space` is the one some display shows now.
+pub fn is_current(space: i64) -> bool {
+    displays().iter().any(|d| d.current == Some(space))
+}
+
 /// Every Space on every display, keyed by id.
 pub fn spaces() -> HashMap<i64, Space> {
     number_spaces(&displays())
