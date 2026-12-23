@@ -1,12 +1,8 @@
 //! The wait around an instant Space switch: which window to bring forward once a swipe lands,
-//! and which focus events are macOS settling on the new Space rather than the user's choice.
-//! Pure, so the timing rules are unit-tested; the switcher feeds it events and acts on them.
+//! and when the switcher may swipe. Pure, so the timing rules are unit-tested; the switcher
+//! feeds it events and acts on what it returns.
 
 use std::time::{Duration, Instant};
-
-/// How long after the chosen window is focused a focus change elsewhere is taken as the Dock
-/// activating the new Space's front window, and undone.
-pub const SETTLE: Duration = Duration::from_millis(300);
 
 /// Swipes that do not land, in a row, before the switcher stops swiping for `COOL_DOWN`.
 pub const MAX_MISSES: u32 = 3;
@@ -15,87 +11,46 @@ pub const MAX_MISSES: u32 = 3;
 /// Control open) does not turn them off for good.
 pub const COOL_DOWN: Duration = Duration::from_secs(60);
 
-/// What the switcher does with a focus event.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Filter<W> {
-    /// The user's own: the model records it.
-    Apply,
-    /// macOS settling: the model ignores it.
-    Ignore,
-    /// macOS took focus from the chosen window: ignore it and bring this one forward again.
-    Refocus(W),
-}
-
-/// A focus event as the filter sees it.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Focus {
-    /// The app it names, if known.
-    pub pid: Option<i32>,
-    /// That app's focused window now, if it is one the switcher already listed: a window
-    /// opened since, or a panel, is never undone.
-    pub wid: Option<u32>,
-    /// An app activation, rather than a focused-window change inside an app.
-    pub activation: bool,
-}
-
-/// The window the user chose.
-#[derive(Clone)]
-pub struct Chosen<W> {
-    pub win: W,
-    pub pid: i32,
-    pub wid: u32,
-}
+/// How long after a miss no swipe starts: the normal focus that follows slides for about
+/// 390 ms, and a swipe planned meanwhile would start from a stale Space.
+pub const SLIDE: Duration = Duration::from_millis(500);
 
 struct Pending<W> {
-    chosen: Chosen<W>,
+    win: W,
     /// The Spaces the swipe passes, its target last.
     path: Vec<i64>,
     /// Names the swipe, so a timeout for an earlier one is ignored.
     id: u64,
 }
 
-struct Settle<W> {
-    chosen: Chosen<W>,
-    /// The Space the swipe landed on.
-    space: i64,
-    until: Instant,
-}
-
-/// The swipe in flight, if any, and the settling after it.
+/// The swipe in flight, if any, and whether swipes have been landing.
 pub struct Landing<W> {
     pending: Option<Pending<W>>,
-    settle: Option<Settle<W>>,
     misses: u32,
-    off_until: Option<Instant>,
+    quiet_until: Option<Instant>,
     next_id: u64,
 }
 
-impl<W: Clone> Default for Landing<W> {
+impl<W> Default for Landing<W> {
     fn default() -> Self {
         Landing {
             pending: None,
-            settle: None,
             misses: 0,
-            off_until: None,
+            quiet_until: None,
             next_id: 0,
         }
     }
 }
 
-impl<W: Clone> Landing<W> {
-    /// Whether a switch at `now` may swipe: none in flight, and not cooling down.
+impl<W> Landing<W> {
+    /// Whether a switch at `now` may swipe: none in flight, and not paused after a miss.
     pub fn can_swipe(&self, now: Instant) -> bool {
-        self.pending.is_none() && self.off_until.is_none_or(|t| now >= t)
+        self.pending.is_none() && self.quiet_until.is_none_or(|t| now >= t)
     }
 
-    /// Whether a swipe is in flight.
+    /// Whether a swipe is in flight. Focus events meanwhile are the Dock's, not the user's.
     pub fn in_flight(&self) -> bool {
         self.pending.is_some()
-    }
-
-    /// The Space the last swipe landed on, while its settle runs.
-    pub fn settled_on(&self) -> Option<i64> {
-        self.settle.as_ref().map(|s| s.space)
     }
 
     /// The Space the swipe in flight is heading for.
@@ -108,17 +63,23 @@ impl<W: Clone> Landing<W> {
         self.pending.as_ref().map_or(&[], |p| &p.path)
     }
 
-    /// Records a swipe just posted for `chosen` along `path` (from `swipe::to_space`).
-    /// Returns its id, for `timed_out`.
-    pub fn started(&mut self, chosen: Chosen<W>, path: Vec<i64>) -> u64 {
+    /// Records a swipe just posted for `win` along `path` (from `swipe::to_space`). Returns
+    /// its id, for `timed_out`.
+    pub fn started(&mut self, win: W, path: Vec<i64>) -> u64 {
         self.next_id += 1;
-        self.settle = None;
         self.pending = Some(Pending {
-            chosen,
+            win,
             path,
             id: self.next_id,
         });
         self.next_id
+    }
+
+    /// A window chosen while a swipe is in flight replaces the one waiting for it.
+    pub fn replace(&mut self, win: W) {
+        if let Some(p) = self.pending.as_mut() {
+            p.win = win;
+        }
     }
 
     /// Drops the swipe in flight without bringing anything forward: the user went elsewhere.
@@ -126,73 +87,31 @@ impl<W: Clone> Landing<W> {
         self.pending = None;
     }
 
-    /// A window chosen while a swipe is in flight replaces the one waiting for it.
-    pub fn replace(&mut self, chosen: Chosen<W>) {
-        if let Some(p) = self.pending.as_mut() {
-            p.chosen = chosen;
-        }
-    }
-
-    /// Ends the settle: the user made a new choice, so nothing of the last one is undone.
-    pub fn clear_settle(&mut self) {
-        self.settle = None;
-    }
-
     /// The swipe landed: the window to bring forward now.
-    pub fn landed(&mut self, now: Instant) -> Option<W> {
+    pub fn landed(&mut self) -> Option<W> {
         self.misses = 0;
-        self.finish(now)
+        self.pending.take().map(|p| p.win)
     }
 
-    /// The wait for swipe `id` ran out; `landed` says whether its Space is current anyway.
-    /// The window to bring forward, or `None` if `id` is not the swipe in flight.
+    /// The wait for swipe `id` ran out at `now`; `landed` says whether its Space is current
+    /// anyway. The window to bring forward, or `None` if `id` is not the swipe in flight.
     pub fn timed_out(&mut self, id: u64, landed: bool, now: Instant) -> Option<W> {
         if self.pending.as_ref()?.id != id {
             return None;
         }
-        self.misses = if landed { 0 } else { self.misses + 1 };
-        if self.misses >= MAX_MISSES {
+        if landed {
             self.misses = 0;
-            self.off_until = Some(now + COOL_DOWN);
+        } else {
+            self.misses += 1;
+            let pause = if self.misses >= MAX_MISSES {
+                self.misses = 0;
+                COOL_DOWN
+            } else {
+                SLIDE
+            };
+            self.quiet_until = Some(now + pause);
         }
-        self.finish(now)
-    }
-
-    fn finish(&mut self, now: Instant) -> Option<W> {
-        let p = self.pending.take()?;
-        let win = p.chosen.win.clone();
-        self.settle = Some(Settle {
-            chosen: p.chosen,
-            space: *p.path.last()?,
-            until: now + SETTLE,
-        });
-        Some(win)
-    }
-
-    /// Sorts focus event `f` arriving at `now`. While settling, focus moving to another window
-    /// of the chosen app, or an activation of another app, is undone once; another app's
-    /// focused-window change is only ignored.
-    pub fn filter(&mut self, f: Focus, now: Instant) -> Filter<W> {
-        if self.pending.is_some() {
-            return Filter::Ignore;
-        }
-        let Some(s) = &self.settle else {
-            return Filter::Apply;
-        };
-        if now >= s.until {
-            self.settle = None;
-            return Filter::Apply;
-        }
-        let same_app = f.pid == Some(s.chosen.pid);
-        if same_app && f.wid.is_none_or(|w| w == s.chosen.wid) {
-            return Filter::Apply;
-        }
-        if !same_app && !f.activation {
-            return Filter::Ignore;
-        }
-        // Undo once: a second change in the same settle is the user's.
-        let s = self.settle.take().expect("checked above");
-        Filter::Refocus(s.chosen.win)
+        self.pending.take().map(|p| p.win)
     }
 }
 
@@ -202,156 +121,70 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// Window `n` of app `n * 10`.
-    fn win(n: u32) -> Chosen<u32> {
-        Chosen {
-            win: n,
-            pid: n as i32 * 10,
-            wid: n,
-        }
-    }
-
-    fn act(pid: i32, wid: u32) -> Focus {
-        Focus {
-            pid: Some(pid),
-            wid: Some(wid),
-            activation: true,
-        }
-    }
-
     #[test]
-    fn lands_then_undoes_the_docks_activation_once() {
+    fn a_swipe_lands_its_window() {
         let t = Instant::now();
         let mut l = Landing::default();
         assert!(l.can_swipe(t));
-        l.started(win(7), vec![9, 2]);
+        l.started(7u32, vec![9, 2]);
+        assert!(l.in_flight());
         assert!(!l.can_swipe(t));
         assert_eq!(l.target(), Some(2));
         assert_eq!(l.path(), &[9, 2]);
-        assert_eq!(l.filter(act(99, 1), t), Filter::Ignore, "while in flight");
-        assert_eq!(l.landed(t), Some(7));
-        assert_eq!(l.settled_on(), Some(2));
+        assert_eq!(l.landed(), Some(7));
+        assert!(!l.in_flight());
         assert!(l.path().is_empty());
+        assert_eq!(l.target(), None);
         assert!(l.can_swipe(t));
-        assert_eq!(
-            l.filter(act(70, 7), t + MS),
-            Filter::Apply,
-            "the chosen window"
-        );
-        assert_eq!(l.filter(act(99, 1), t + 10 * MS), Filter::Refocus(7));
-        assert_eq!(
-            l.filter(act(99, 1), t + 20 * MS),
-            Filter::Apply,
-            "only once"
-        );
-    }
-
-    #[test]
-    fn another_window_of_the_chosen_app_is_undone() {
-        let t = Instant::now();
-        let mut l = Landing::default();
-        l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        let other = Focus {
-            activation: false,
-            ..act(70, 6)
-        };
-        assert_eq!(l.filter(other, t + MS), Filter::Refocus(7));
-        // An unknown focused window of the chosen app is taken as the chosen one.
-        l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        let unknown = Focus {
-            wid: None,
-            ..act(70, 0)
-        };
-        assert_eq!(l.filter(unknown, t + MS), Filter::Apply);
-    }
-
-    #[test]
-    fn other_apps_focus_changes_are_ignored_without_refocus() {
-        let t = Instant::now();
-        let mut l = Landing::default();
-        l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        let inside = Focus {
-            activation: false,
-            ..act(99, 1)
-        };
-        assert_eq!(l.filter(inside, t + MS), Filter::Ignore);
-        assert_eq!(l.filter(act(99, 1), t + MS), Filter::Refocus(7));
-    }
-
-    #[test]
-    fn settle_ends_after_its_window_or_a_new_choice() {
-        let t = Instant::now();
-        let mut l = Landing::default();
-        l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        assert_eq!(l.filter(act(99, 1), t + SETTLE), Filter::Apply);
-        assert_eq!(
-            l.filter(act(99, 1), t + MS),
-            Filter::Apply,
-            "settle cleared"
-        );
-        l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        l.clear_settle();
-        assert_eq!(l.filter(act(99, 1), t + MS), Filter::Apply);
-        assert_eq!(l.filter(Focus::default(), t), Filter::Apply);
-    }
-
-    #[test]
-    fn unknown_app_activation_during_settle_refocuses() {
-        let t = Instant::now();
-        let mut l = Landing::default();
-        l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        let unknown = Focus {
-            activation: true,
-            ..Focus::default()
-        };
-        assert_eq!(l.filter(unknown, t + MS), Filter::Refocus(7));
+        assert_eq!(l.landed(), None, "nothing left");
     }
 
     #[test]
     fn replace_swaps_the_waiting_window() {
-        let t = Instant::now();
         let mut l = Landing::default();
-        l.started(win(7), vec![9, 2]);
-        l.replace(win(8));
+        l.started(7u32, vec![9, 2]);
+        l.replace(8);
         assert_eq!(l.target(), Some(2), "still heading where the swipe goes");
-        assert_eq!(l.landed(t), Some(8));
-        assert_eq!(l.filter(act(80, 8), t + MS), Filter::Apply);
-        assert_eq!(l.filter(act(70, 7), t + MS), Filter::Refocus(8));
+        assert_eq!(l.landed(), Some(8));
         // Replacing with nothing in flight does nothing.
-        l.replace(win(9));
+        l.replace(9);
         assert!(!l.in_flight());
     }
 
     #[test]
-    fn cancel_drops_the_swipe_without_a_settle() {
+    fn cancel_drops_the_swipe() {
         let t = Instant::now();
         let mut l = Landing::default();
-        let id = l.started(win(7), vec![9, 2]);
+        let id = l.started(7u32, vec![9, 2]);
         l.cancel();
         assert!(!l.in_flight());
-        assert_eq!(l.settled_on(), None);
         assert_eq!(l.timed_out(id, false, t), None);
-        assert!(l.can_swipe(t));
+        assert!(l.can_swipe(t), "a cancel is not a miss");
     }
 
     #[test]
     fn stale_timeout_is_ignored() {
         let t = Instant::now();
         let mut l = Landing::default();
-        let first = l.started(win(7), vec![9, 2]);
-        l.landed(t);
-        let second = l.started(win(8), vec![9, 1]);
+        let first = l.started(7u32, vec![9, 2]);
+        l.landed();
+        let second = l.started(8, vec![2, 9]);
         assert_ne!(first, second);
         assert_eq!(l.timed_out(first, false, t), None);
         assert!(l.in_flight());
         assert_eq!(l.timed_out(second, true, t), Some(8));
         assert_eq!(l.timed_out(second, true, t), None, "already finished");
+        assert!(l.can_swipe(t), "landed anyway: no pause");
+    }
+
+    #[test]
+    fn a_miss_pauses_swipes_while_the_normal_slide_runs() {
+        let t = Instant::now();
+        let mut l = Landing::default();
+        let id = l.started(7u32, vec![9, 2]);
+        assert_eq!(l.timed_out(id, false, t), Some(7));
+        assert!(!l.can_swipe(t + SLIDE - MS));
+        assert!(l.can_swipe(t + SLIDE));
     }
 
     #[test]
@@ -359,28 +192,28 @@ mod tests {
         let t = Instant::now();
         let mut l = Landing::default();
         let miss = |l: &mut Landing<u32>| {
-            let id = l.started(win(1), vec![9, 2]);
+            let id = l.started(1, vec![9, 2]);
             assert_eq!(l.timed_out(id, false, t), Some(1));
         };
         for _ in 0..MAX_MISSES - 1 {
             miss(&mut l);
         }
-        assert!(l.can_swipe(t));
+        assert!(l.can_swipe(t + SLIDE));
         // A landing resets the count.
-        l.started(win(1), vec![9, 2]);
-        l.landed(t);
+        l.started(1, vec![9, 2]);
+        l.landed();
         for _ in 0..MAX_MISSES - 1 {
             miss(&mut l);
         }
         // A timeout whose Space is current anyway counts as landed.
-        let id = l.started(win(1), vec![9, 2]);
+        let id = l.started(1, vec![9, 2]);
         l.timed_out(id, true, t);
         for _ in 0..MAX_MISSES - 1 {
             miss(&mut l);
         }
-        assert!(l.can_swipe(t));
+        assert!(l.can_swipe(t + SLIDE));
         miss(&mut l);
-        assert!(!l.can_swipe(t));
+        assert!(!l.can_swipe(t + SLIDE));
         assert!(!l.can_swipe(t + COOL_DOWN - MS));
         assert!(l.can_swipe(t + COOL_DOWN));
     }
