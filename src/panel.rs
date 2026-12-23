@@ -1,5 +1,6 @@
 //! The switcher panel: built once, filled and shown on demand. A non-activating panel, so
-//! showing it never takes the focus from the window you are in.
+//! showing it never takes the focus from the window you are in. A list of rows; with
+//! thumbnails on (010 spike), a grid of tiles, thumbnail above icon and title.
 
 use crate::mru;
 use crate::windows::Window;
@@ -16,13 +17,15 @@ use std::collections::HashMap;
 
 const WIDTH: f64 = 600.0;
 const ROW_H: f64 = 44.0;
-/// Row height and thumbnail box with thumbnails on (010 spike).
-const THUMB_ROW_H: f64 = 124.0;
-const THUMB_W: f64 = 200.0;
-const THUMB_H: f64 = 112.0;
 const PAD: f64 = 8.0;
 const ICON: f64 = 32.0;
-/// Rows built up front; also the most ever shown at once.
+/// Tiles with thumbnails on: the box, and the thumbnail and icon inside it.
+const TILE_W: f64 = 220.0;
+const TILE_H: f64 = 172.0;
+const THUMB_W: f64 = 200.0;
+const THUMB_H: f64 = 125.0;
+const TILE_ICON: f64 = 20.0;
+/// Rows (or tiles) built up front; also the most ever shown at once.
 const MAX_ROWS: usize = 24;
 /// Above the menu bar and the Dock, like the system switcher.
 const LEVEL: isize = 101;
@@ -34,17 +37,62 @@ struct Row {
     thumb: Option<Retained<NSImageView>>,
 }
 
+/// How the shown items are laid out: `cols` columns of `tile`-sized cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub cols: usize,
+    pub rows: usize,
+    /// Items shown at once.
+    pub cap: usize,
+}
+
+impl Grid {
+    /// The grid for `n` items of `tile` (w, h) in `area` (w, h), using at most 90% of its
+    /// width and 80% of its height and at most `MAX_ROWS` cells; one column unless `wrap`.
+    /// At least one cell.
+    pub fn fit(n: usize, tile: (f64, f64), area: (f64, f64), wrap: bool) -> Grid {
+        let cells = |room: f64, side: f64| ((room - 2.0 * PAD) / side).floor().max(1.0) as usize;
+        let max_cols = if wrap { cells(area.0 * 0.9, tile.0) } else { 1 };
+        let max_rows = cells(area.1 * 0.8, tile.1);
+        let cols = n.clamp(1, max_cols).min(MAX_ROWS);
+        let cap = (cols * max_rows).min(MAX_ROWS);
+        let rows = n.min(cap).div_ceil(cols).max(1);
+        Grid { cols, rows, cap }
+    }
+
+    /// The panel's size in points.
+    pub fn size(&self, tile: (f64, f64)) -> (f64, f64) {
+        (
+            self.cols as f64 * tile.0 + 2.0 * PAD,
+            self.rows as f64 * tile.1 + 2.0 * PAD,
+        )
+    }
+
+    /// The origin of cell `i`, counted left to right and top to bottom, in AppKit
+    /// coordinates (y runs up) for a panel `h` high.
+    pub fn origin(&self, i: usize, tile: (f64, f64), h: f64) -> (f64, f64) {
+        let (col, row) = (i % self.cols, i / self.cols);
+        (
+            PAD + col as f64 * tile.0,
+            h - PAD - (row as f64 + 1.0) * tile.1,
+        )
+    }
+}
+
 pub struct Panel {
     mtm: MainThreadMarker,
     panel: Retained<NSPanel>,
     root: Retained<NSVisualEffectView>,
     rows: Vec<Row>,
     icons: HashMap<i32, Retained<NSImage>>,
-    /// Row height: taller when thumbnails are on.
-    row_h: f64,
+    /// Cell size: a row, or a tile when thumbnails are on.
+    tile: (f64, f64),
+    grid: Grid,
+    /// Tiles wrap into a grid; rows stay one column.
+    wrap: bool,
     /// Thumbnails of the current opening, by window; empty when thumbnails are off.
     thumbs: HashMap<u32, Retained<NSImage>>,
-    /// The window shown in each visible row.
+    /// The window shown in each visible cell.
     row_wids: Vec<u32>,
     /// Index of the first item shown, when there are more than fit.
     first: usize,
@@ -57,13 +105,17 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 }
 
 impl Panel {
-    /// The panel, with room for a thumbnail in each row when `thumbs`.
+    /// The panel; a grid of tiles with room for a thumbnail when `thumbs`.
     pub fn new(mtm: MainThreadMarker, thumbs: bool) -> Panel {
-        let row_h = if thumbs { THUMB_ROW_H } else { ROW_H };
+        let tile = if thumbs {
+            (TILE_W, TILE_H)
+        } else {
+            (WIDTH - 2.0 * PAD, ROW_H)
+        };
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             mtm.alloc(),
-            rect(0.0, 0.0, WIDTH, row_h),
+            rect(0.0, 0.0, WIDTH, ROW_H),
             style,
             NSBackingStoreType::Buffered,
             false,
@@ -82,7 +134,7 @@ impl Panel {
         panel.setHidesOnDeactivate(false);
         unsafe { panel.setReleasedWhenClosed(false) };
 
-        let root = NSVisualEffectView::initWithFrame(mtm.alloc(), rect(0.0, 0.0, WIDTH, row_h));
+        let root = NSVisualEffectView::initWithFrame(mtm.alloc(), rect(0.0, 0.0, WIDTH, ROW_H));
         root.setMaterial(NSVisualEffectMaterial::HUDWindow);
         root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         root.setState(NSVisualEffectState::Active);
@@ -94,7 +146,7 @@ impl Panel {
         panel.setContentView(Some(&root));
 
         let rows = (0..MAX_ROWS)
-            .map(|_| Row::new(mtm, &root, row_h, thumbs))
+            .map(|_| Row::new(mtm, &root, tile, thumbs))
             .collect();
         Panel {
             mtm,
@@ -102,7 +154,9 @@ impl Panel {
             root,
             rows,
             icons: HashMap::new(),
-            row_h,
+            tile,
+            grid: Grid::fit(0, tile, (WIDTH, ROW_H), false),
+            wrap: thumbs,
             thumbs: HashMap::new(),
             row_wids: Vec::new(),
             first: 0,
@@ -117,17 +171,19 @@ impl Panel {
             return;
         };
         let area = screen.visibleFrame();
-        let fit = (((area.size.height * 0.8) - 2.0 * PAD) / self.row_h)
-            .floor()
-            .max(1.0) as usize;
-        let cap = fit.min(MAX_ROWS);
-        self.shown = items.len().min(cap);
-        self.first = mru::first_visible(sel, items.len(), cap, 0);
-        let h = self.shown as f64 * self.row_h + 2.0 * PAD;
-        let x = area.origin.x + (area.size.width - WIDTH) / 2.0;
+        self.grid = Grid::fit(
+            items.len(),
+            self.tile,
+            (area.size.width, area.size.height),
+            self.wrap,
+        );
+        self.shown = items.len().min(self.grid.cap);
+        self.first = mru::first_visible(sel, items.len(), self.grid.cap, 0);
+        let (w, h) = self.grid.size(self.tile);
+        let x = area.origin.x + (area.size.width - w) / 2.0;
         let y = area.origin.y + (area.size.height - h) / 2.0;
-        self.panel.setFrame_display(rect(x, y, WIDTH, h), false);
-        self.root.setFrame(rect(0.0, 0.0, WIDTH, h));
+        self.panel.setFrame_display(rect(x, y, w, h), false);
+        self.root.setFrame(rect(0.0, 0.0, w, h));
         self.fill(items, names, sel);
         self.panel.orderFrontRegardless();
         self.panel.display();
@@ -139,8 +195,7 @@ impl Panel {
         if !self.visible {
             return;
         }
-        let cap = self.shown;
-        self.first = mru::first_visible(sel, items.len(), cap, self.first);
+        self.first = mru::first_visible(sel, items.len(), self.grid.cap, self.first);
         self.fill(items, names, sel);
     }
 
@@ -160,20 +215,17 @@ impl Panel {
         }
     }
 
-    /// Shows `image` as the thumbnail of `wid` from now on, drawing it at once if its row is
-    /// on screen. True if it was drawn.
-    pub fn set_thumb(&mut self, wid: u32, image: Retained<NSImage>) -> bool {
-        let row = self.row_wids.iter().position(|w| *w == wid);
-        if let Some(view) = row.and_then(|i| self.rows[i].thumb.as_ref())
-            && self.visible
+    /// Shows `image` as the thumbnail of `wid` for the rest of this opening, drawing it at
+    /// once if its cell is on screen.
+    pub fn set_thumb(&mut self, wid: u32, image: Retained<NSImage>) {
+        let cell = self.row_wids.iter().position(|w| *w == wid);
+        if self.visible
+            && let Some(view) = cell.and_then(|i| self.rows[i].thumb.as_ref())
         {
             view.setImage(Some(&image));
             self.panel.display();
-            self.thumbs.insert(wid, image);
-            return true;
         }
         self.thumbs.insert(wid, image);
-        false
     }
 
     /// Drops the thumbnails of the last opening.
@@ -188,7 +240,7 @@ impl Panel {
 
     fn fill(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
         self.row_wids.clear();
-        let h = self.shown as f64 * self.row_h + 2.0 * PAD;
+        let (_, h) = self.grid.size(self.tile);
         for i in 0..self.rows.len() {
             let row = &self.rows[i];
             let Some(w) = items.get(self.first + i).filter(|_| i < self.shown) else {
@@ -205,9 +257,8 @@ impl Panel {
             } else {
                 &w.title
             };
-            // Rows run top to bottom; AppKit's y axis runs up.
-            let y = h - PAD - (i as f64 + 1.0) * self.row_h;
-            row.place(y, &icon, title, self.first + i == sel);
+            let (x, y) = self.grid.origin(i, self.tile, h);
+            row.place(x, y, &icon, title, self.first + i == sel);
             if let Some(view) = &row.thumb {
                 view.setImage(self.thumbs.get(&w.wid).map(|t| &**t));
             }
@@ -217,33 +268,50 @@ impl Panel {
 }
 
 impl Row {
-    fn new(mtm: MainThreadMarker, root: &NSView, row_h: f64, thumbs: bool) -> Row {
-        let bg = NSBox::initWithFrame(mtm.alloc(), rect(PAD, 0.0, WIDTH - 2.0 * PAD, row_h));
+    /// A cell of `tile` size: icon and title in a line, or with `thumbs` a thumbnail above
+    /// a small icon and the title.
+    fn new(mtm: MainThreadMarker, root: &NSView, tile: (f64, f64), thumbs: bool) -> Row {
+        let (tw, th) = tile;
+        let bg = NSBox::initWithFrame(mtm.alloc(), rect(PAD, 0.0, tw, th));
         bg.setBoxType(NSBoxType::Custom);
         bg.setBorderWidth(0.0);
         bg.setCornerRadius(7.0);
         bg.setFillColor(&NSColor::selectedContentBackgroundColor());
         bg.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
         bg.setContentViewMargins(NSSize::new(0.0, 0.0));
-        let x = if thumbs { 8.0 + THUMB_W + 10.0 } else { 8.0 };
+        let (icon_frame, label_frame, font) = if thumbs {
+            let m = (tw - THUMB_W) / 2.0;
+            let y = (th - THUMB_H - m - TILE_ICON) / 2.0;
+            (
+                rect(m, y, TILE_ICON, TILE_ICON),
+                rect(
+                    m + TILE_ICON + 6.0,
+                    y,
+                    tw - 2.0 * m - TILE_ICON - 6.0,
+                    TILE_ICON,
+                ),
+                12.0,
+            )
+        } else {
+            (
+                rect(8.0, (th - ICON) / 2.0, ICON, ICON),
+                rect(8.0 + ICON + 10.0, (th - 20.0) / 2.0, tw - ICON - 26.0, 20.0),
+                14.0,
+            )
+        };
         let thumb = thumbs.then(|| {
+            let m = (tw - THUMB_W) / 2.0;
             let v = NSImageView::initWithFrame(
                 mtm.alloc(),
-                rect(8.0, (row_h - THUMB_H) / 2.0, THUMB_W, THUMB_H),
+                rect(m, th - m - THUMB_H, THUMB_W, THUMB_H),
             );
             v.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             v
         });
-        let icon =
-            NSImageView::initWithFrame(mtm.alloc(), rect(x, (row_h - ICON) / 2.0, ICON, ICON));
+        let icon = NSImageView::initWithFrame(mtm.alloc(), icon_frame);
         let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-        label.setFrame(rect(
-            x + ICON + 10.0,
-            (row_h - 20.0) / 2.0,
-            WIDTH - 2.0 * PAD - x - ICON - 18.0,
-            20.0,
-        ));
-        label.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+        label.setFrame(label_frame);
+        label.setFont(Some(&NSFont::systemFontOfSize(font)));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         if let Some(content) = bg.contentView() {
             if let Some(t) = &thumb {
@@ -262,8 +330,8 @@ impl Row {
         }
     }
 
-    fn place(&self, y: f64, icon: &NSImage, title: &str, selected: bool) {
-        self.bg.setFrameOrigin(NSPoint::new(PAD, y));
+    fn place(&self, x: f64, y: f64, icon: &NSImage, title: &str, selected: bool) {
+        self.bg.setFrameOrigin(NSPoint::new(x, y));
         self.bg.setTransparent(!selected);
         self.icon.setImage(Some(icon));
         self.label.setStringValue(&NSString::from_str(title));
@@ -296,4 +364,53 @@ fn screen_under_mouse(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
                 && p.y < f.origin.y + f.size.height
         })
         .or_else(|| NSScreen::mainScreen(mtm))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: (f64, f64) = (584.0, 44.0);
+    const TILE: (f64, f64) = (TILE_W, TILE_H);
+
+    #[test]
+    fn list_is_one_column() {
+        let g = Grid::fit(5, ROW, (1512.0, 900.0), false);
+        assert_eq!((g.cols, g.rows), (1, 5));
+        assert_eq!(g.size(ROW), (600.0, 5.0 * 44.0 + 16.0));
+    }
+
+    #[test]
+    fn list_caps_at_height_and_max_rows() {
+        // 80% of 300 = 240 - 16 = 224 / 44 = 5 rows.
+        assert_eq!(Grid::fit(30, ROW, (1512.0, 300.0), false).cap, 5);
+        assert_eq!(Grid::fit(30, ROW, (1512.0, 5000.0), false).cap, MAX_ROWS);
+    }
+
+    #[test]
+    fn tiles_wrap_into_rows() {
+        // 90% of 1512 = 1360.8 - 16 = 1344.8 / 220 = 6 columns.
+        let g = Grid::fit(15, TILE, (1512.0, 900.0), true);
+        assert_eq!((g.cols, g.rows), (6, 3));
+        // 80% of 900 = 720 - 16 = 704 / 172 = 4 rows of 6.
+        assert_eq!(g.cap, 24);
+        let g = Grid::fit(5, TILE, (1512.0, 900.0), true);
+        assert_eq!((g.cols, g.rows), (5, 1));
+    }
+
+    #[test]
+    fn empty_still_one_cell() {
+        let g = Grid::fit(0, TILE, (1512.0, 900.0), true);
+        assert_eq!((g.cols, g.rows), (1, 1));
+    }
+
+    #[test]
+    fn origins_run_left_to_right_top_to_bottom() {
+        let g = Grid::fit(4, (10.0, 10.0), (1000.0, 1000.0), true);
+        let g = Grid { cols: 2, ..g };
+        let h = 2.0 * 10.0 + 2.0 * PAD;
+        assert_eq!(g.origin(0, (10.0, 10.0), h), (PAD, PAD + 10.0));
+        assert_eq!(g.origin(1, (10.0, 10.0), h), (PAD + 10.0, PAD + 10.0));
+        assert_eq!(g.origin(2, (10.0, 10.0), h), (PAD, PAD));
+    }
 }
