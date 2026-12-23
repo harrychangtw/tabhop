@@ -164,7 +164,8 @@ open -n -W --stdout "$(tty)" --stderr "$(tty)" target/Tabhop.app --args list
 | `bench [N]` | Open the panel N times unseen (10 by default) and print how long it took |
 | `dummies N` | Open N plain windows, so `bench` has a known number to list |
 
-To print a line of timings for each opening, start it with `TABHOP_TRACE=1`:
+To print a line of timings for each opening, quit any Tabhop that is running, since two would
+compete for Cmd+Tab, and start it with `TABHOP_TRACE=1`:
 
 ```sh
 open -n --env TABHOP_TRACE=1 --stderr "$(tty)" target/Tabhop.app
