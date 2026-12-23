@@ -1,0 +1,253 @@
+//! The Cmd+Tab state machine: which key events to swallow and what each one asks the
+//! switcher to do. Pure: no macOS calls, so it is unit tested.
+
+pub const KEY_TAB: u16 = 48;
+pub const KEY_RETURN: u16 = 36;
+pub const KEY_ESC: u16 = 53;
+pub const KEY_LEFT: u16 = 123;
+pub const KEY_RIGHT: u16 = 124;
+pub const KEY_DOWN: u16 = 125;
+pub const KEY_UP: u16 = 126;
+
+/// A keyboard event as the tap sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Down {
+        key: u16,
+        cmd: bool,
+        shift: bool,
+    },
+    Up {
+        key: u16,
+    },
+    /// A modifier changed; `cmd` is whether Command is still held.
+    Flags {
+        cmd: bool,
+    },
+}
+
+/// What the switcher should do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Open { back: bool },
+    Move(i32),
+    Commit,
+    Cancel,
+}
+
+/// The tap's verdict on one event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub swallow: bool,
+    pub command: Option<Command>,
+}
+
+const PASS: Verdict = Verdict {
+    swallow: false,
+    command: None,
+};
+
+#[derive(Debug, Default)]
+pub struct Switch {
+    open: bool,
+    /// Keys whose key-down was swallowed and whose key-up must be too.
+    held: Vec<u16>,
+}
+
+impl Switch {
+    #[cfg(test)]
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn feed(&mut self, input: Input) -> Verdict {
+        match input {
+            Input::Down { key, cmd, shift } => {
+                let command = if key == KEY_TAB && cmd {
+                    Some(if self.open {
+                        Command::Move(if shift { -1 } else { 1 })
+                    } else {
+                        self.open = true;
+                        Command::Open { back: shift }
+                    })
+                } else if self.open {
+                    match key {
+                        KEY_ESC => {
+                            self.open = false;
+                            Some(Command::Cancel)
+                        }
+                        KEY_RETURN => {
+                            self.open = false;
+                            Some(Command::Commit)
+                        }
+                        KEY_LEFT | KEY_UP => Some(Command::Move(-1)),
+                        KEY_RIGHT | KEY_DOWN => Some(Command::Move(1)),
+                        // Any other key is swallowed so Cmd+Q or Cmd+W never reach an app
+                        // behind the panel.
+                        _ => None,
+                    }
+                } else {
+                    return PASS;
+                };
+                if !self.held.contains(&key) {
+                    self.held.push(key);
+                }
+                Verdict {
+                    swallow: true,
+                    command,
+                }
+            }
+            Input::Up { key } => {
+                let was_held = self.held.contains(&key);
+                self.held.retain(|&k| k != key);
+                Verdict {
+                    swallow: was_held,
+                    command: None,
+                }
+            }
+            Input::Flags { cmd } => {
+                if self.open && !cmd {
+                    self.open = false;
+                    Verdict {
+                        swallow: false,
+                        command: Some(Command::Commit),
+                    }
+                } else {
+                    PASS
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn down(key: u16, cmd: bool, shift: bool) -> Input {
+        Input::Down { key, cmd, shift }
+    }
+
+    fn eat(command: Option<Command>) -> Verdict {
+        Verdict {
+            swallow: true,
+            command,
+        }
+    }
+
+    #[test]
+    fn cmd_tab_opens_moves_and_release_commits() {
+        let mut s = Switch::default();
+        assert_eq!(
+            s.feed(down(KEY_TAB, true, false)),
+            eat(Some(Command::Open { back: false }))
+        );
+        assert!(s.is_open());
+        assert_eq!(s.feed(Input::Up { key: KEY_TAB }), eat(None));
+        assert_eq!(
+            s.feed(down(KEY_TAB, true, false)),
+            eat(Some(Command::Move(1)))
+        );
+        assert_eq!(
+            s.feed(down(KEY_TAB, true, true)),
+            eat(Some(Command::Move(-1)))
+        );
+        assert_eq!(
+            s.feed(Input::Flags { cmd: false }),
+            Verdict {
+                swallow: false,
+                command: Some(Command::Commit)
+            }
+        );
+        assert!(!s.is_open());
+        assert_eq!(s.feed(Input::Up { key: KEY_TAB }), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_TAB }), PASS);
+    }
+
+    #[test]
+    fn cmd_shift_tab_opens_backwards() {
+        let mut s = Switch::default();
+        assert_eq!(
+            s.feed(down(KEY_TAB, true, true)),
+            eat(Some(Command::Open { back: true }))
+        );
+    }
+
+    #[test]
+    fn arrows_move_and_return_commits() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(
+            s.feed(down(KEY_LEFT, true, false)),
+            eat(Some(Command::Move(-1)))
+        );
+        assert_eq!(
+            s.feed(down(KEY_UP, true, false)),
+            eat(Some(Command::Move(-1)))
+        );
+        assert_eq!(
+            s.feed(down(KEY_RIGHT, true, false)),
+            eat(Some(Command::Move(1)))
+        );
+        assert_eq!(
+            s.feed(down(KEY_DOWN, true, false)),
+            eat(Some(Command::Move(1)))
+        );
+        assert_eq!(
+            s.feed(down(KEY_RETURN, true, false)),
+            eat(Some(Command::Commit))
+        );
+        assert!(!s.is_open());
+        assert_eq!(s.feed(Input::Up { key: KEY_RETURN }), eat(None));
+    }
+
+    #[test]
+    fn esc_cancels_and_cmd_release_after_it_does_nothing() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(
+            s.feed(down(KEY_ESC, true, false)),
+            eat(Some(Command::Cancel))
+        );
+        assert_eq!(s.feed(Input::Flags { cmd: false }), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_ESC }), eat(None));
+    }
+
+    #[test]
+    fn other_keys_are_swallowed_only_while_open() {
+        let mut s = Switch::default();
+        const KEY_Q: u16 = 12;
+        assert_eq!(s.feed(down(KEY_Q, true, false)), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_Q }), PASS);
+        assert_eq!(s.feed(down(KEY_ESC, false, false)), PASS);
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(s.feed(down(KEY_Q, true, false)), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_Q }), eat(None));
+    }
+
+    #[test]
+    fn plain_tab_and_modifier_changes_pass_through() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_TAB, false, false)), PASS);
+        assert_eq!(s.feed(down(KEY_TAB, false, true)), PASS);
+        assert_eq!(s.feed(Input::Flags { cmd: true }), PASS);
+        assert_eq!(s.feed(Input::Flags { cmd: false }), PASS);
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(s.feed(Input::Flags { cmd: true }), PASS);
+        assert!(s.is_open());
+    }
+
+    #[test]
+    fn autorepeat_tab_keeps_moving() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        for _ in 0..3 {
+            assert_eq!(
+                s.feed(down(KEY_TAB, true, false)),
+                eat(Some(Command::Move(1)))
+            );
+        }
+        assert_eq!(s.feed(Input::Up { key: KEY_TAB }), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_TAB }), PASS);
+    }
+}

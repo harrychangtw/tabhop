@@ -1,0 +1,214 @@
+//! The switcher panel: built once, filled and shown on demand. A non-activating panel, so
+//! showing it never takes the focus from the window you are in.
+
+use crate::mru;
+use crate::windows::Window;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFont, NSImage, NSImageView, NSLineBreakMode,
+    NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use std::collections::HashMap;
+
+const WIDTH: f64 = 600.0;
+const ROW_H: f64 = 34.0;
+const PAD: f64 = 8.0;
+const ICON: f64 = 22.0;
+/// Rows built up front; also the most ever shown at once.
+const MAX_ROWS: usize = 24;
+/// Above the menu bar and the Dock, like the system switcher.
+const LEVEL: isize = 101;
+
+struct Row {
+    bg: Retained<NSBox>,
+    icon: Retained<NSImageView>,
+    label: Retained<NSTextField>,
+}
+
+pub struct Panel {
+    mtm: MainThreadMarker,
+    panel: Retained<NSPanel>,
+    root: Retained<NSVisualEffectView>,
+    rows: Vec<Row>,
+    icons: HashMap<i32, Retained<NSImage>>,
+    /// Index of the first item shown, when there are more than fit.
+    first: usize,
+    shown: usize,
+    pub visible: bool,
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+impl Panel {
+    pub fn new(mtm: MainThreadMarker) -> Panel {
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc(),
+            rect(0.0, 0.0, WIDTH, ROW_H),
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        panel.setLevel(LEVEL);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Transient
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(true);
+        panel.setHidesOnDeactivate(false);
+        unsafe { panel.setReleasedWhenClosed(false) };
+
+        let root = NSVisualEffectView::initWithFrame(mtm.alloc(), rect(0.0, 0.0, WIDTH, ROW_H));
+        root.setMaterial(NSVisualEffectMaterial::HUDWindow);
+        root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        root.setState(NSVisualEffectState::Active);
+        root.setWantsLayer(true);
+        if let Some(layer) = root.layer() {
+            layer.setCornerRadius(12.0);
+            layer.setMasksToBounds(true);
+        }
+        panel.setContentView(Some(&root));
+
+        let rows = (0..MAX_ROWS).map(|_| Row::new(mtm, &root)).collect();
+        Panel {
+            mtm,
+            panel,
+            root,
+            rows,
+            icons: HashMap::new(),
+            first: 0,
+            shown: 0,
+            visible: false,
+        }
+    }
+
+    /// Fills the panel with `items`, `sel` highlighted, and shows it on the active screen.
+    pub fn show(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
+        let Some(screen) = NSScreen::mainScreen(self.mtm) else {
+            return;
+        };
+        let area = screen.visibleFrame();
+        let fit = (((area.size.height * 0.8) - 2.0 * PAD) / ROW_H)
+            .floor()
+            .max(1.0) as usize;
+        let cap = fit.min(MAX_ROWS);
+        self.shown = items.len().min(cap);
+        self.first = mru::first_visible(sel, items.len(), cap, 0);
+        let h = self.shown as f64 * ROW_H + 2.0 * PAD;
+        let x = area.origin.x + (area.size.width - WIDTH) / 2.0;
+        let y = area.origin.y + (area.size.height - h) / 2.0;
+        self.panel.setFrame_display(rect(x, y, WIDTH, h), false);
+        self.root.setFrame(rect(0.0, 0.0, WIDTH, h));
+        self.fill(items, names, sel);
+        self.panel.orderFrontRegardless();
+        self.panel.display();
+        self.visible = true;
+    }
+
+    /// Moves the highlight, scrolling if the selection left the visible rows.
+    pub fn select(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
+        if !self.visible {
+            return;
+        }
+        let cap = self.shown;
+        self.first = mru::first_visible(sel, items.len(), cap, self.first);
+        self.fill(items, names, sel);
+    }
+
+    pub fn hide(&mut self) {
+        if self.visible {
+            self.panel.orderOut(None);
+            self.visible = false;
+        }
+    }
+
+    /// Forgets the cached icon of an app that quit.
+    pub fn forget_app(&mut self, pid: i32) {
+        self.icons.remove(&pid);
+    }
+
+    fn fill(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
+        let h = self.shown as f64 * ROW_H + 2.0 * PAD;
+        for i in 0..self.rows.len() {
+            let row = &self.rows[i];
+            let Some(w) = items.get(self.first + i).filter(|_| i < self.shown) else {
+                row.bg.setHidden(true);
+                continue;
+            };
+            let icon = self
+                .icons
+                .entry(w.pid)
+                .or_insert_with(|| app_icon(w.pid))
+                .clone();
+            let title = if w.title.is_empty() {
+                names.get(&w.pid).map(String::as_str).unwrap_or("")
+            } else {
+                &w.title
+            };
+            // Rows run top to bottom; AppKit's y axis runs up.
+            let y = h - PAD - (i as f64 + 1.0) * ROW_H;
+            row.place(y, &icon, title, self.first + i == sel);
+        }
+    }
+}
+
+impl Row {
+    fn new(mtm: MainThreadMarker, root: &NSView) -> Row {
+        let bg = NSBox::initWithFrame(mtm.alloc(), rect(PAD, 0.0, WIDTH - 2.0 * PAD, ROW_H));
+        bg.setBoxType(NSBoxType::Custom);
+        bg.setBorderWidth(0.0);
+        bg.setCornerRadius(7.0);
+        bg.setFillColor(&NSColor::selectedContentBackgroundColor());
+        bg.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+        bg.setContentViewMargins(NSSize::new(0.0, 0.0));
+        let icon =
+            NSImageView::initWithFrame(mtm.alloc(), rect(8.0, (ROW_H - ICON) / 2.0, ICON, ICON));
+        let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        label.setFrame(rect(
+            8.0 + ICON + 10.0,
+            (ROW_H - 18.0) / 2.0,
+            WIDTH - 2.0 * PAD - ICON - 26.0,
+            18.0,
+        ));
+        label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        if let Some(content) = bg.contentView() {
+            content.addSubview(&icon);
+            content.addSubview(&label);
+        }
+        bg.setHidden(true);
+        root.addSubview(&bg);
+        Row { bg, icon, label }
+    }
+
+    fn place(&self, y: f64, icon: &NSImage, title: &str, selected: bool) {
+        self.bg.setFrameOrigin(NSPoint::new(PAD, y));
+        self.bg.setTransparent(!selected);
+        self.icon.setImage(Some(icon));
+        self.label.setStringValue(&NSString::from_str(title));
+        let color = if selected {
+            NSColor::alternateSelectedControlTextColor()
+        } else {
+            NSColor::labelColor()
+        };
+        self.label.setTextColor(Some(&color));
+        self.bg.setHidden(false);
+    }
+}
+
+fn app_icon(pid: i32) -> Retained<NSImage> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|a| a.icon())
+        .unwrap_or_default()
+}

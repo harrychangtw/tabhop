@@ -1,0 +1,202 @@
+//! Most-recent-first window order. Pure: no macOS calls, so it is unit tested.
+
+/// Window ids, most recently focused first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mru {
+    order: Vec<u32>,
+}
+
+/// What the display order needs to know about one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rank {
+    pub wid: u32,
+    /// Minimised, or its app is hidden: listed after every visible window.
+    pub tucked_away: bool,
+}
+
+impl Mru {
+    /// An order seeded from front-to-back window-server order; duplicates are dropped.
+    pub fn from_order(ids: impl IntoIterator<Item = u32>) -> Mru {
+        let mut mru = Mru::default();
+        for wid in ids {
+            mru.add(wid);
+        }
+        mru
+    }
+
+    /// Marks `wid` as the window just focused.
+    pub fn touch(&mut self, wid: u32) {
+        self.remove(wid);
+        self.order.insert(0, wid);
+    }
+
+    /// Adds a window that has not been focused yet, after every known one.
+    pub fn add(&mut self, wid: u32) {
+        if !self.order.contains(&wid) {
+            self.order.push(wid);
+        }
+    }
+
+    pub fn remove(&mut self, wid: u32) {
+        self.order.retain(|&w| w != wid);
+    }
+
+    /// Keeps only the windows for which `keep` holds.
+    pub fn retain(&mut self, keep: impl FnMut(&u32) -> bool) {
+        self.order.retain(keep);
+    }
+
+    #[cfg(test)]
+    pub fn ids(&self) -> &[u32] {
+        &self.order
+    }
+
+    #[cfg(test)]
+    pub fn front(&self) -> Option<u32> {
+        self.order.first().copied()
+    }
+}
+
+/// The order the switcher lists windows in: most recent first, with minimised and
+/// hidden-app windows after the rest, each group keeping its recency order. Ids in `ranks`
+/// that the order has never seen go last.
+pub fn display_order(mru: &Mru, ranks: &[Rank]) -> Vec<u32> {
+    let pos = |wid: u32| {
+        mru.order
+            .iter()
+            .position(|&w| w == wid)
+            .unwrap_or(usize::MAX)
+    };
+    let mut sorted: Vec<Rank> = ranks.to_vec();
+    sorted.sort_by_key(|r| (r.tucked_away, pos(r.wid)));
+    sorted.into_iter().map(|r| r.wid).collect()
+}
+
+/// The row first selected when the switcher opens: the previous window going forward,
+/// the last row going back.
+pub fn first_selection(len: usize, back: bool) -> usize {
+    match (len, back) {
+        (0, _) => 0,
+        (_, true) => len - 1,
+        (1, false) => 0,
+        (_, false) => 1,
+    }
+}
+
+/// Moves a selection by `delta` rows, wrapping at either end.
+pub fn step(sel: usize, delta: i32, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (sel as i64 + delta as i64).rem_euclid(len as i64) as usize
+}
+
+/// The first row shown when only `cap` of `len` rows fit: the previous start, moved as
+/// little as needed to keep the selection in view.
+pub fn first_visible(sel: usize, len: usize, cap: usize, prev: usize) -> usize {
+    if cap == 0 || len <= cap {
+        return 0;
+    }
+    let start = if sel < prev {
+        sel
+    } else if sel >= prev + cap {
+        sel + 1 - cap
+    } else {
+        prev
+    };
+    start.min(len - cap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(wid: u32) -> Rank {
+        Rank {
+            wid,
+            tucked_away: false,
+        }
+    }
+
+    fn tucked(wid: u32) -> Rank {
+        Rank {
+            wid,
+            tucked_away: true,
+        }
+    }
+
+    #[test]
+    fn touch_moves_a_window_to_the_front() {
+        let mut m = Mru::from_order([1, 2, 3]);
+        m.touch(3);
+        assert_eq!(m.ids(), &[3, 1, 2]);
+        m.touch(3);
+        assert_eq!(m.ids(), &[3, 1, 2]);
+        m.touch(9);
+        assert_eq!(m.ids(), &[9, 3, 1, 2]);
+    }
+
+    #[test]
+    fn seeding_drops_duplicates_and_keeps_order() {
+        assert_eq!(Mru::from_order([4, 2, 4, 1]).ids(), &[4, 2, 1]);
+    }
+
+    #[test]
+    fn add_appends_once_and_remove_forgets() {
+        let mut m = Mru::from_order([1]);
+        m.add(2);
+        m.add(1);
+        assert_eq!(m.ids(), &[1, 2]);
+        m.remove(1);
+        m.remove(7);
+        assert_eq!(m.ids(), &[2]);
+        assert_eq!(m.front(), Some(2));
+        m.retain(|_| false);
+        assert_eq!(m.front(), None);
+    }
+
+    #[test]
+    fn tucked_away_windows_go_last_in_recency_order() {
+        let m = Mru::from_order([1, 2, 3, 4, 5]);
+        let ranks = [tucked(1), r(2), tucked(3), r(4), r(5)];
+        assert_eq!(display_order(&m, &ranks), vec![2, 4, 5, 1, 3]);
+    }
+
+    #[test]
+    fn unknown_windows_go_after_known_ones() {
+        let m = Mru::from_order([2]);
+        assert_eq!(display_order(&m, &[r(8), r(2), tucked(9)]), vec![2, 8, 9]);
+        assert!(display_order(&m, &[]).is_empty());
+    }
+
+    #[test]
+    fn first_selection_picks_the_previous_window() {
+        assert_eq!(first_selection(0, false), 0);
+        assert_eq!(first_selection(0, true), 0);
+        assert_eq!(first_selection(1, false), 0);
+        assert_eq!(first_selection(1, true), 0);
+        assert_eq!(first_selection(5, false), 1);
+        assert_eq!(first_selection(5, true), 4);
+    }
+
+    #[test]
+    fn step_wraps_both_ways() {
+        assert_eq!(step(0, -1, 3), 2);
+        assert_eq!(step(2, 1, 3), 0);
+        assert_eq!(step(1, 7, 3), 2);
+        assert_eq!(step(0, -4, 3), 2);
+        assert_eq!(step(5, 1, 0), 0);
+    }
+
+    #[test]
+    fn first_visible_scrolls_only_as_needed() {
+        assert_eq!(first_visible(3, 5, 10, 0), 0);
+        assert_eq!(first_visible(3, 5, 0, 2), 0);
+        assert_eq!(first_visible(2, 10, 4, 0), 0);
+        assert_eq!(first_visible(4, 10, 4, 0), 1);
+        assert_eq!(first_visible(9, 10, 4, 1), 6);
+        assert_eq!(first_visible(0, 10, 4, 6), 0);
+        assert_eq!(first_visible(7, 10, 4, 6), 6);
+        assert_eq!(first_visible(8, 10, 4, 9), 6);
+    }
+}
