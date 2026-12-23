@@ -102,13 +102,15 @@ the pinned icons above every workspace, are left out.
   file has changed. That file holds your open tabs; Tabhop keeps only the icons, in memory. A
   tab opened in the last few seconds may show Zen's own icon.
 
-### Start at login and quit
+### Menu bar: start at login, hide and quit
 
 Click the stack of rectangles in the menu bar.
 
 - **Start at login** is ticked when macOS will start Tabhop. A dash means it was switched off in
   System Settings > General > Login Items. Choosing it then opens that page, as it does if macOS
   refuses the change. Move Tabhop to `/Applications` before you turn this on.
+- **Hide from menu bar** takes the item away, and it stays away after a restart. To bring it
+  back, open Tabhop again from Spotlight or Finder while it runs.
 - **Quit Tabhop** gives Cmd+Tab back to macOS at once. So does a crash: the keyboard hook lives
   only in Tabhop's process.
 
