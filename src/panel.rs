@@ -15,9 +15,9 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::collections::HashMap;
 
 const WIDTH: f64 = 600.0;
-const ROW_H: f64 = 34.0;
+const ROW_H: f64 = 44.0;
 const PAD: f64 = 8.0;
-const ICON: f64 = 22.0;
+const ICON: f64 = 32.0;
 /// Rows built up front; also the most ever shown at once.
 const MAX_ROWS: usize = 24;
 /// Above the menu bar and the Dock, like the system switcher.
@@ -177,11 +177,11 @@ impl Row {
         let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         label.setFrame(rect(
             8.0 + ICON + 10.0,
-            (ROW_H - 18.0) / 2.0,
+            (ROW_H - 20.0) / 2.0,
             WIDTH - 2.0 * PAD - ICON - 26.0,
-            18.0,
+            20.0,
         ));
-        label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        label.setFont(Some(&NSFont::systemFontOfSize(14.0)));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         if let Some(content) = bg.contentView() {
             content.addSubview(&icon);
