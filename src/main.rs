@@ -15,7 +15,7 @@ mod windows;
 
 use std::collections::HashMap;
 
-const USAGE: &str = "usage: flit [list [--titles] | focus WID | thumbs | bench [N]]";
+const USAGE: &str = "usage: flit [list [--titles] | focus WID | thumbs | bench [N] | dummies N]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,6 +37,7 @@ fn main() {
         ["thumbs"] => thumbs(),
         ["bench"] => app::bench(10),
         ["bench", n] => app::bench(n.parse().unwrap_or(10)),
+        ["dummies", n] => dummies(n.parse().unwrap_or(0)),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(64);
@@ -172,4 +173,41 @@ fn thumbs() {
             );
         }
     }
+}
+
+/// Opens `n` plain windows behind every other window and waits until killed, so `bench` can
+/// list a known number of windows without opening apps. A separate, regular process:
+/// Flit never lists its own windows.
+fn dummies(n: usize) {
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow,
+        NSWindowStyleMask,
+    };
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
+    let keep: Vec<_> = (0..n)
+        .map(|i| {
+            let at = NSPoint::new(80.0 + 24.0 * i as f64, 80.0 + 24.0 * i as f64);
+            let w = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    mtm.alloc(),
+                    NSRect::new(at, NSSize::new(1000.0, 640.0)),
+                    style,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            unsafe { w.setReleasedWhenClosed(false) };
+            w.setTitle(&NSString::from_str(&format!("Flit bench {}", i + 1)));
+            w.orderBack(None);
+            w
+        })
+        .collect();
+    app.run();
+    drop(keep);
 }
