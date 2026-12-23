@@ -116,6 +116,8 @@ impl Switch {
                         KEY_UP => Some(Command::Move(-1)),
                         KEY_DOWN => Some(Command::Move(1)),
                         KEY_LEFT => Some(Command::Back),
+                        // Holding it moves on: only a fresh press opens a tab list.
+                        KEY_RIGHT if repeat => Some(Command::Move(1)),
                         KEY_RIGHT => Some(Command::Drill),
                         // Holding M or Q acts once, never on the next row too.
                         KEY_M if !repeat => Some(Command::Minimize),
@@ -366,7 +368,8 @@ mod tests {
         let mut s = Switch::default();
         assert_eq!(s.feed(down(KEY_RIGHT, true, false)), PASS);
         s.feed(down(KEY_TAB, true, false));
-        assert_eq!(s.feed(again(KEY_RIGHT)), eat(Some(Command::Drill)));
+        // A repeat moves on rather than opening a tab list.
+        assert_eq!(s.feed(again(KEY_RIGHT)), eat(Some(Command::Move(1))));
         assert_eq!(s.feed(Input::Up { key: KEY_RIGHT }), PASS);
     }
 

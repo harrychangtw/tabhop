@@ -53,7 +53,7 @@ icons a moment later. A tab opened in the last few seconds may show Zen's icon u
 its session again. The tabs are read when you
 press the right arrow, never before. Zen shows its tabs to Accessibility only while its sidebar
 is on screen, so in compact mode the panel says the tabs are hidden and keeps the window list.
-On any other window the right arrow moves the selection, as before.
+On any other window, or a Zen window just minimised with M, the right arrow moves the selection, as before; holding it down keeps moving and never opens a tab list.
 
 A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
 100 ms before it shows, on the screen under the pointer. Minimised windows and hidden apps' windows are listed last.

@@ -223,11 +223,22 @@ fn settle<N>(
     let mut walks = 1;
     let mut tabs: Option<Found<N>> = None;
     let mut same_since: Option<(usize, Instant)> = None;
+    // A walk that found tabs is checked once from its tab group down, the only part that can
+    // still change, and without a pause: the walk before took longer than one. If that check
+    // disagrees (the group may be stale, or not hold every tab), later walks start from the
+    // window again, with a pause.
+    let mut check_group = true;
     loop {
-        // A walk that found tabs is checked from its tab group down, the only part that
-        // can still change, and without a pause: the walk before took longer than one.
-        let found = walk(tabs.as_ref().and_then(|t| t.group.as_ref()));
+        let group = tabs
+            .as_ref()
+            .filter(|_| check_group)
+            .and_then(|t| t.group.as_ref());
+        let from_group = group.is_some();
+        let found = walk(group);
         walks += 1;
+        if from_group {
+            check_group = false;
+        }
         let out_of_time = start.elapsed() + pause >= wait;
         if !found.tabs.is_empty() {
             let agrees = tabs.as_ref().map(|t| t.tabs.len()) == Some(found.tabs.len());
@@ -265,7 +276,8 @@ fn settle<N>(
                 };
             }
         }
-        if tabs.is_none() {
+        let group_next = check_group && tabs.as_ref().is_some_and(|t| t.group.is_some());
+        if !group_next {
             std::thread::sleep(pause);
         }
     }
@@ -326,7 +338,8 @@ pub struct Found<N> {
     pub visited: usize,
     /// Tab groups seen.
     pub groups: usize,
-    /// The first tab group, where a walk to check this one can start.
+    /// The outermost tab group holding every tab found, where a walk to check this one can
+    /// start. `None` when no group, or more than one, holds them.
     pub group: Option<N>,
 }
 
@@ -348,6 +361,7 @@ pub fn find_tabs<N: Node>(root: N) -> Found<N> {
 /// `in_group`: under a tab group; `top`: a tab group's direct child.
 fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut Found<N>) {
     found.visited += 1;
+    let was_in_group = in_group;
     let (role, children) = if depth < MAX_DEPTH {
         node.role_and_children()
     } else {
@@ -367,11 +381,15 @@ fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut F
         _ => in_group,
     };
     let top = role.as_deref() == Some("AXTabGroup");
+    let outer = top && !was_in_group;
+    let before = found.tabs.len();
     for child in children {
         walk(child, depth + 1, in_group, top, found);
     }
-    if top && found.group.is_none() {
-        found.group = Some(node);
+    // Every tab is inside some outermost group, so one that adds tabs holds them all only
+    // if none were found before it; a later one adding more splits them.
+    if outer && found.tabs.len() > before {
+        found.group = (before == 0).then_some(node);
     }
 }
 
@@ -562,6 +580,7 @@ mod tests {
 
     #[test]
     fn settle_uses_the_second_walk_when_counts_differ() {
+        // The group's check finds 9, then a walk from the window agrees.
         let r = settle_now(walks(vec![(4, 60), (9, 93)]), 6, WAIT);
         assert_eq!(summary(r), (9, 4, true));
     }
@@ -684,7 +703,47 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_first_tab_group_to_walk_from() {
+    fn settle_checks_from_the_window_after_the_group_disagrees() {
+        let mut from = Vec::new();
+        let walk = |g: Option<&()>| {
+            from.push(g.is_some());
+            // The group's check finds nothing, as from a stale or empty group.
+            let tabs = if g.is_some() { 0 } else { 9 };
+            Found {
+                tabs: vec![(); tabs],
+                visited: 50,
+                groups: 1,
+                group: Some(()),
+            }
+        };
+        let r = settle(walk, 6, WAIT, Duration::from_millis(1), Duration::ZERO);
+        assert_eq!(r.found.tabs.len(), 9);
+        assert_eq!(from, [false, true, false]);
+    }
+
+    #[test]
+    fn keeps_the_tab_group_holding_the_tabs() {
+        // An empty group first, and one nested inside the group with the tabs.
+        let tree = T(
+            "AXWindow",
+            vec![
+                T("AXTabGroup", vec![]),
+                T(
+                    "AXTabGroup#outer",
+                    vec![tab("a"), T("AXTabGroup", vec![tab("b")])],
+                ),
+            ],
+        );
+        let found = find_tabs(tree);
+        assert_eq!((found.groups, found.tabs.len()), (3, 2));
+        let group = found.group.expect("a group");
+        assert_eq!(group.0, "AXTabGroup#outer");
+        // Walked from the group, it finds the same tabs.
+        assert_eq!(find_tabs(group).tabs.len(), 2);
+    }
+
+    #[test]
+    fn has_no_tab_group_to_walk_from_when_tabs_are_split() {
         let tree = T(
             "AXWindow",
             vec![
@@ -693,20 +752,8 @@ mod tests {
             ],
         );
         let found = find_tabs(tree);
-        let group = found.group.expect("a group");
-        assert_eq!(group.1[0].1[0].0, "a");
-        // Walked from the group, it finds the same tabs.
-        assert_eq!(find_tabs(group).tabs.len(), 1);
-    }
-
-    #[test]
-    fn walk_counts_tab_groups() {
-        let tree = T(
-            "AXWindow",
-            vec![T("AXTabGroup", vec![]), T("AXTabGroup", vec![tab("a")])],
-        );
-        let found = find_tabs(tree);
-        assert_eq!((found.groups, found.tabs.len()), (2, 1));
+        assert_eq!(found.tabs.len(), 2);
+        assert!(found.group.is_none());
     }
 
     #[test]

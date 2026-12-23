@@ -382,12 +382,17 @@ impl State {
         }
     }
 
-    /// Right arrow: reads a Zen window's tabs off the main thread; moves on otherwise.
+    /// Right arrow: reads a Zen window's tabs off the main thread; moves on otherwise, and
+    /// from a window just minimised with M, which stays minimised.
     fn drill(&mut self, at: Instant) {
         if self.tabs.is_some() || self.reading.is_some() {
             return;
         }
-        let Some(w) = self.items.get(self.sel).filter(|w| tabs::is_zen(w.pid)) else {
+        let Some(w) = self
+            .items
+            .get(self.sel)
+            .filter(|w| !self.minimized_now.contains(&w.wid) && tabs::is_zen(w.pid))
+        else {
             self.step(1);
             return;
         };
@@ -433,6 +438,7 @@ impl State {
             self.note = Some(if out.built { COMPACT_NOTE } else { UNREAD_NOTE });
             off_main(move || drop(out.tree));
         } else {
+            self.note = None;
             self.tabs = Some(TabView {
                 read: n,
                 sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
