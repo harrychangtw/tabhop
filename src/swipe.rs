@@ -171,9 +171,11 @@ fn augmented(ev: &Cf) -> Option<Cf> {
         }
     };
     let data = Cf::new(unsafe { CGEventCreateData(std::ptr::null(), e) })?;
-    let bytes = unsafe {
-        std::slice::from_raw_parts(CFDataGetBytePtr(data.0), CFDataGetLength(data.0) as usize)
-    };
+    let (ptr, len) = unsafe { (CFDataGetBytePtr(data.0), CFDataGetLength(data.0)) };
+    if ptr.is_null() || len <= 0 {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
     let out = append_payload(bytes, &payload(&swipe))?;
     let new_data =
         Cf::new(unsafe { CFDataCreate(std::ptr::null(), out.as_ptr(), out.len() as isize) })?;

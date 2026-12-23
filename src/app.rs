@@ -3,8 +3,8 @@
 
 use crate::ax;
 use crate::keys::Command;
-use crate::landing::{Filter, Landing};
-use crate::model::{self, Model};
+use crate::landing::{Chosen, Filter, Focus, Landing};
+use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
 use crate::panel::Panel;
@@ -278,22 +278,24 @@ impl State {
         self.close();
     }
 
-    /// Brings `w` forward. A window on another Space is reached by a swipe and brought
-    /// forward when it lands; one chosen while a swipe is in flight waits for that swipe.
+    /// Brings `w`, the user's new choice, forward. A window on another Space is reached by a
+    /// swipe and brought forward when it lands; one chosen while a swipe is in flight waits
+    /// for that swipe.
     fn switch_to(&mut self, w: Window) {
         if self.landing.in_flight() {
-            self.landing.replace(w.clone(), w.pid);
+            self.landing.replace(chosen(&w));
             return;
         }
+        self.landing.clear_settle();
         let swipe = self
             .landing
-            .can_swipe()
+            .can_swipe(Instant::now())
             .then(|| windows::swipe_to_space(&w));
         let Some((space, steps)) = swipe.flatten() else {
             windows::focus(&w);
             return;
         };
-        let id = self.landing.started(w.clone(), w.pid, space);
+        let id = self.landing.started(chosen(&w), space);
         after(SWIPE_TIMEOUT * steps as u32, move || {
             STATE.with_borrow_mut(|s| {
                 if let Some(st) = s.as_mut() {
@@ -303,20 +305,27 @@ impl State {
         });
     }
 
-    /// Brings forward the window a finished swipe was for, swiping again if it was replaced
-    /// by one on yet another Space, and keeps it first in the list.
+    /// Brings forward the window a landed swipe was for, keeping the settle that guards it.
+    /// A window that replaced it on yet another Space gets its own swipe.
     fn landed(&mut self, w: Window) {
         self.model.touch(w.wid);
-        self.switch_to(w);
+        if windows::space_of(&w).is_none_or(server::is_current) {
+            windows::focus(&w);
+        } else {
+            self.switch_to(w);
+        }
     }
 
+    /// A swipe that did not land in time: its window is brought forward the normal way,
+    /// never by another swipe from a Space the Dock may still be leaving.
     fn swipe_timed_out(&mut self, id: u64) {
         let landed = self.landing.target().is_some_and(server::is_current);
         if let Some(w) = self.landing.timed_out(id, landed, Instant::now()) {
             if !landed {
                 eprintln!("flit: a Space swipe did not land in time");
             }
-            self.landed(w);
+            self.model.touch(w.wid);
+            windows::focus(&w);
         }
     }
 
@@ -327,24 +336,45 @@ impl State {
         let (pid, activation) = match &e {
             Event::Activated(pid) => (Some(*pid), true),
             Event::FocusChanged(pid) => (Some(*pid), false),
-            Event::SpaceChanged => {
+            Event::SpaceChanged if self.landing.in_flight() => {
+                // The model's frontmost app is the Dock's pick, not the user's.
                 if self.landing.target().is_some_and(server::is_current)
                     && let Some(w) = self.landing.landed(now)
                 {
-                    // The model's frontmost app is the Dock's pick, not the user's.
                     self.landed(w);
-                    return;
                 }
-                (model::frontmost_pid(), true)
+                return;
+            }
+            Event::SpaceChanged => {
+                // Not a landing: the user moved, so nothing of the last choice is undone.
+                self.landing.clear_settle();
+                return self.model.apply(e);
             }
             _ => return self.model.apply(e),
         };
-        match self.landing.filter(pid, activation, now) {
+        let wid = self
+            .landing
+            .settling()
+            .then(|| {
+                pid.and_then(ax::focused_window)
+                    .and_then(|el| ax::window_id(&el))
+            })
+            .flatten();
+        let f = Focus {
+            pid,
+            wid,
+            activation,
+        };
+        match self.landing.filter(f, now) {
             Filter::Apply => self.model.apply(e),
-            Filter::Ignore => {}
-            Filter::Refocus(w) => {
-                windows::focus(&w);
-                self.model.touch(w.wid);
+            filtered => {
+                if let Some(pid) = pid.filter(|_| activation) {
+                    self.model.app_seen(pid);
+                }
+                if let Filter::Refocus(w) = filtered {
+                    windows::focus(&w);
+                    self.model.touch(w.wid);
+                }
             }
         }
     }
@@ -386,6 +416,15 @@ impl State {
         self.minimized_now.clear();
         self.panel.hide();
         self.items.clear();
+    }
+}
+
+/// The landing's record of a chosen window.
+fn chosen(w: &Window) -> Chosen<Window> {
+    Chosen {
+        win: w.clone(),
+        pid: w.pid,
+        wid: w.wid,
     }
 }
 
