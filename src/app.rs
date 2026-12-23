@@ -95,10 +95,10 @@ struct TabRead {
 const COMPACT_NOTE: &str = "Zen's tabs are hidden in compact mode";
 const UNREAD_NOTE: &str = "Zen's tabs could not be read";
 /// Longest wait, per Space swiped, for a swipe to land before the window is brought forward
-/// anyway; the Dock lands one Space in 22 to 67 ms.
+/// anyway; the Dock was measured to land one Space in 22 to 67 ms.
 const SWIPE_TIMEOUT: Duration = Duration::from_millis(150);
 
-/// Latency trace, printed to stderr when `FLIT_TRACE` is set.
+/// Latency trace, printed to stderr when `TABHOP_TRACE` is set.
 struct Trace {
     started: Instant,
     pressed: Option<Instant>,
@@ -109,14 +109,14 @@ struct Trace {
     thumb_first: Option<Instant>,
     thumb_last: Option<Instant>,
     thumb_images: usize,
-    /// One record per opening, for `flit bench`.
+    /// One record per opening, for `tabhop bench`.
     opens: Vec<OpenTimes>,
 }
 
 /// When one opening's panel and thumbnails were ready, in ms after the press.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OpenTimes {
-    /// Panel drawn, not counting the hold before it shows (as 001 measured).
+    /// Panel drawn, not counting the hold before it shows.
     pub ready: Option<f64>,
     /// Panel on screen, the hold included.
     pub shown: Option<f64>,
@@ -154,7 +154,7 @@ fn ms(d: Duration) -> f64 {
 
 /// Runs the switcher until Quit.
 pub fn run() {
-    let mtm = MainThreadMarker::new().expect("Flit must start on the main thread");
+    let mtm = MainThreadMarker::new().expect("Tabhop must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let _status = status_item(mtm);
@@ -175,7 +175,7 @@ const BENCH_OPEN: Duration = Duration::from_millis(500);
 /// half a second would, then prints the median and worst times and exits. Thumbnails are
 /// on when Screen Recording is granted, as when running.
 pub fn bench(n: usize) {
-    let mtm = MainThreadMarker::new().expect("Flit must start on the main thread");
+    let mtm = MainThreadMarker::new().expect("Tabhop must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     start(mtm, true);
@@ -231,8 +231,8 @@ fn ensure_started() {
     if !ax::trusted() {
         if STATE.with_borrow(|s| s.is_some()) {
             // The grant was taken back. Quitting removes the tap with the process, so the
-            // system switcher takes over cleanly; Flit starts again when relaunched.
-            eprintln!("flit: permission revoked, quitting");
+            // system switcher takes over cleanly; Tabhop starts again when relaunched.
+            eprintln!("tabhop: permission revoked, quitting");
             // macOS may refuse this without the grant; it is tried anyway.
             tabs::release();
             std::process::exit(0);
@@ -242,10 +242,10 @@ fn ensure_started() {
     // Set again now: before the grant applied this may have failed.
     ax::set_global_timeout();
     if STATE.with_borrow(|s| s.is_none()) {
-        start(mtm, std::env::var_os("FLIT_TRACE").is_some());
+        start(mtm, std::env::var_os("TABHOP_TRACE").is_some());
     }
     if !tap::running() && !tap::start(on_command) {
-        eprintln!("flit: macOS refused the keyboard tap; retrying when the grant changes");
+        eprintln!("tabhop: macOS refused the keyboard tap; retrying when the grant changes");
     }
 }
 
@@ -270,7 +270,7 @@ fn watch_trust() {
     KEEP.with_borrow_mut(|k| k.push(token));
 }
 
-/// Switches off any browser tree Flit switched on when it quits from the menu, or on
+/// Switches off any browser tree Tabhop switched on when it quits from the menu, or on
 /// SIGINT or SIGTERM: those exits skip destructors.
 fn release_tabs_on_exit() {
     let block = RcBlock::new(|_: NonNull<NSNotification>| tabs::release());
@@ -430,7 +430,7 @@ impl State {
         self.panel.fit(self.items.len());
         self.open = true;
         self.generation += 1;
-        // Checked again at each opening (it never asks): a grant taken back while Flit runs
+        // Checked again at each opening (it never asks): a grant taken back while Tabhop runs
         // must stop the captures, which could otherwise bring up a system prompt.
         let backend = self.thumbs.filter(|_| thumbs::granted());
         if let Some(tr) = self.trace.as_mut() {
@@ -769,7 +769,7 @@ impl State {
         let landed = self.landing.target().is_some_and(server::is_current);
         if let Some(w) = self.landing.timed_out(id, landed, Instant::now()) {
             if !landed {
-                eprintln!("flit: a Space swipe did not land in time");
+                eprintln!("tabhop: a Space swipe did not land in time");
             }
             self.model.touch(w.wid);
             self.focus_now(&w);
@@ -901,7 +901,7 @@ fn image(bytes: &[u8]) -> Option<Retained<NSImage>> {
 /// can wait on the browser.
 fn off_main(f: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new()
-        .name("flit-tabs".into())
+        .name("tabhop-tabs".into())
         .spawn(f)
         .is_ok()
 }
@@ -917,17 +917,17 @@ fn status_item(mtm: MainThreadMarker) -> Retained<NSStatusItem> {
     if let Some(button) = item.button(mtm) {
         match NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str("rectangle.stack"),
-            Some(&NSString::from_str("Flit")),
+            Some(&NSString::from_str("Tabhop")),
         ) {
             Some(img) => button.setImage(Some(&img)),
-            None => button.setTitle(&NSString::from_str("Flit")),
+            None => button.setTitle(&NSString::from_str("Tabhop")),
         }
     }
     let menu = NSMenu::new(mtm);
     let quit = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             mtm.alloc(),
-            &NSString::from_str("Quit Flit"),
+            &NSString::from_str("Quit Tabhop"),
             Some(sel!(terminate:)),
             &NSString::from_str("q"),
         )

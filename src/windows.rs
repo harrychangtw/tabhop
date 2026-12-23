@@ -47,24 +47,24 @@ impl App {
     }
 }
 
-/// Whether a running app is one Flit lists windows of.
+/// Whether a running app is one Tabhop lists windows of.
 pub fn is_listed(app: &NSRunningApplication) -> bool {
     app.activationPolicy() == NSApplicationActivationPolicy::Regular
         && app.processIdentifier() != std::process::id() as i32
 }
 
-/// The app behind `app`, if Flit lists its windows.
+/// The app behind `app`, if Tabhop lists its windows.
 pub fn listed_app(app: &NSRunningApplication) -> Option<App> {
     is_listed(app).then(|| App::of(app))
 }
 
-/// The app with this pid, if Flit lists its windows.
+/// The app with this pid, if Tabhop lists its windows.
 pub fn app_by_pid(pid: i32) -> Option<App> {
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
     listed_app(&app)
 }
 
-/// Every regular app but Flit itself. Main thread.
+/// Every regular app but Tabhop itself. Main thread.
 pub fn regular_apps() -> Vec<App> {
     NSWorkspace::sharedWorkspace()
         .runningApplications()

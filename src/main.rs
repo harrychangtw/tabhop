@@ -1,4 +1,4 @@
-//! Flit: a light Cmd+Tab window switcher for macOS.
+//! Tabhop: a light Cmd+Tab window switcher for macOS.
 
 mod app;
 mod ax;
@@ -19,7 +19,7 @@ mod windows;
 
 use std::collections::{HashMap, HashSet};
 
-const USAGE: &str = "usage: flit [list [--titles] | focus WID [--plain] | space-jump N | tabs WID [--titles] | tab WID N | bench [N] | dummies N]";
+const USAGE: &str = "usage: tabhop [list [--titles] | focus WID [--plain] | space-jump N | tabs WID [--titles] | tab WID N | bench [N] | dummies N]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -30,7 +30,7 @@ fn main() {
         return;
     }
     if !ax::trusted() {
-        eprintln!("flit: Accessibility is not granted");
+        eprintln!("tabhop: Accessibility is not granted");
         ax::prompt_for_trust();
         std::process::exit(2);
     }
@@ -117,7 +117,7 @@ fn focus(wid: u32, instant: bool) {
             println!("focused {wid}; {}", space_change(took));
         }
         None => {
-            eprintln!("flit: no window {wid}");
+            eprintln!("tabhop: no window {wid}");
             std::process::exit(1);
         }
     }
@@ -126,13 +126,13 @@ fn focus(wid: u32, instant: bool) {
 /// Moves to Space `n` (numbered as `list` shows) by swipes and times it.
 fn space_jump(n: usize) {
     let Some(sp) = server::spaces().into_values().find(|s| s.number == n) else {
-        eprintln!("flit: no Space {n}");
+        eprintln!("tabhop: no Space {n}");
         std::process::exit(1);
     };
     let mut posted = false;
     let took = time_space_change(Some(sp.id), || posted = swipe::to_space(sp.id).is_some());
     if !posted {
-        eprintln!("flit: no swipe posted (Space {n} is current, or more than one display)");
+        eprintln!("tabhop: no swipe posted (Space {n} is current, or more than one display)");
         std::process::exit(1);
     }
     println!("space-jump {n}; {}", space_change(took));
@@ -208,7 +208,7 @@ fn space_change(took: Option<std::time::Duration>) -> String {
 
 /// Opens `n` plain windows behind every other window and waits until killed, so `bench` can
 /// list a known number of windows without opening apps. A separate, regular process:
-/// Flit never lists its own windows.
+/// Tabhop never lists its own windows.
 fn dummies(n: usize) {
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow,
@@ -234,7 +234,7 @@ fn dummies(n: usize) {
                 )
             };
             unsafe { w.setReleasedWhenClosed(false) };
-            w.setTitle(&NSString::from_str(&format!("Flit bench {}", i + 1)));
+            w.setTitle(&NSString::from_str(&format!("Tabhop bench {}", i + 1)));
             w.orderBack(None);
             w
         })
@@ -322,7 +322,7 @@ fn switch_tab(wid: u32, n: usize) {
     };
     // The tree is switched back off before any exit, which would skip its drop.
     if let Err(e) = pressed {
-        eprintln!("flit: {e}");
+        eprintln!("tabhop: {e}");
         std::process::exit(1);
     }
     windows::focus(&w);
@@ -340,7 +340,7 @@ fn window_or_exit(wid: u32) -> windows::Window {
                 .find(|w| w.wid == wid)
         });
     found.unwrap_or_else(|| {
-        eprintln!("flit: no window {wid}");
+        eprintln!("tabhop: no window {wid}");
         std::process::exit(1);
     })
 }

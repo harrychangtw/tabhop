@@ -107,7 +107,7 @@ impl Model {
             .collect()
     }
 
-    /// Marks a window as just focused (by Flit, before the app's own event arrives).
+    /// Marks a window as just focused (by Tabhop, before the app's own event arrives).
     pub fn touch(&mut self, wid: u32) {
         if self.wins.contains_key(&wid) {
             self.mru.touch(wid);
@@ -292,7 +292,7 @@ impl Model {
         self.mru.remove(wid);
     }
 
-    /// The focused window of app `pid` becomes the most recent one. Apps Flit does not
+    /// The focused window of app `pid` becomes the most recent one. Apps Tabhop does not
     /// list (menu-bar utilities) are ignored.
     fn focus_changed(&mut self, pid: i32) {
         if !self.apps.contains_key(&pid) {

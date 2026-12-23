@@ -21,7 +21,7 @@ pub const BUILD_WAIT: Duration = Duration::from_millis(500);
 /// Pause between tries while the tree is being built.
 const RETRY_PAUSE: Duration = Duration::from_millis(5);
 
-/// An app whose tree Flit switched on.
+/// An app whose tree Tabhop switched on.
 struct Held {
     pid: i32,
     /// `FullTree`s holding it.
@@ -30,7 +30,7 @@ struct Held {
     before: usize,
 }
 
-/// Apps whose tree Flit switched on. Shared, so two holders of one app never clear it
+/// Apps whose tree Tabhop switched on. Shared, so two holders of one app never clear it
 /// under each other, and `release` can clear it on exit. AX calls on these apps are made
 /// under the lock, each bounded by `ax::TIMEOUT_S`.
 static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
@@ -89,7 +89,7 @@ impl FullTree {
         self.fresh
     }
 
-    /// The baseline node count if Flit switched the tree on, here or in another holder, so
+    /// The baseline node count if Tabhop switched the tree on, here or in another holder, so
     /// the browser may still be building it; `None` if it was on already.
     pub fn building_from(&self) -> Option<usize> {
         self.before
@@ -118,7 +118,7 @@ impl Drop for FullTree {
 /// Longest `release` waits for a holder that is mid-call.
 const RELEASE_WAIT: Duration = Duration::from_secs(2);
 
-/// Switches off every tree Flit switched on. For exits that skip destructors: Quit,
+/// Switches off every tree Tabhop switched on. For exits that skip destructors: Quit,
 /// SIGINT, SIGTERM and a revoked grant (where macOS may refuse the call). Gives up after
 /// `RELEASE_WAIT` if a holder is stuck on a hung app, so the exit is never held up long.
 pub fn release() {
@@ -131,7 +131,7 @@ pub fn release() {
                 std::thread::sleep(RETRY_PAUSE)
             }
             Err(std::sync::TryLockError::WouldBlock) => {
-                eprintln!("flit: an app's accessibility tree may be left on");
+                eprintln!("tabhop: an app's accessibility tree may be left on");
                 return;
             }
         }
@@ -152,7 +152,7 @@ fn switch_off(app: &Cf) {
             return;
         }
     }
-    eprintln!("flit: could not switch the app's accessibility tree back off");
+    eprintln!("tabhop: could not switch the app's accessibility tree back off");
 }
 
 /// The app's `AXEnhancedUserInterface`, `None` if it could not be read.
@@ -160,7 +160,7 @@ fn enhanced_ui(app: &Cf) -> Option<bool> {
     ax::attr(app, ENHANCED_UI).and_then(|v| bool_of(v.0))
 }
 
-/// Whether the app is a Zen browser, the one browser whose tabs Flit reads.
+/// Whether the app is a Zen browser, the one browser whose tabs Tabhop reads.
 pub fn is_zen(pid: i32) -> bool {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .and_then(|a| a.bundleIdentifier())
@@ -393,7 +393,7 @@ fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut F
     }
 }
 
-/// The tab at 1-based position `n`, as `flit tabs` numbers them.
+/// The tab at 1-based position `n`, as `tabhop tabs` numbers them.
 pub fn nth<N>(tabs: Vec<N>, n: usize) -> Option<N> {
     tabs.into_iter().nth(n.checked_sub(1)?)
 }

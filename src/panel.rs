@@ -320,7 +320,7 @@ impl Panel {
         self.panel.setAlphaValue(1.0);
     }
 
-    /// Draws as usual but is never seen and lets clicks through, for `flit bench`.
+    /// Draws as usual but is never seen and lets clicks through, for `tabhop bench`.
     pub fn set_invisible(&self) {
         self.panel.setAlphaValue(0.0);
         self.panel.setIgnoresMouseEvents(true);
@@ -470,8 +470,7 @@ impl Row {
         let (icon, label) = if tiled {
             let m = (tw - THUMB_W) / 2.0;
             let y = (th - THUMB_H - m - TILE_ICON) / 2.0;
-            // The text's middle sits about two thirds of a font size below the label's
-            // top; tuned by eye for 12 pt.
+            // The text's middle sits about two thirds of a font size below the label's top.
             let label_y = y + TILE_ICON / 2.0 - LABEL_H + FONT * 2.0 / 3.0;
             let label_w = tw - 2.0 * m - TILE_ICON - 8.0;
             (

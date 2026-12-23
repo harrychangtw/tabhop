@@ -1,5 +1,5 @@
 [package]
-name = "flit"
+name = "tabhop"
 version = "0.1.0"
 edition = "2024"
 description = "A light Cmd+Tab window switcher for macOS"

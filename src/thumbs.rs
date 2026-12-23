@@ -1,5 +1,5 @@
 //! Window thumbnails: one capture per window, on demand only. SkyLight's private hardware
-//! capture is the only call that returns minimised and other-Space windows (010), so it is
+//! capture is the only call that returns minimised and other-Space windows, so it is
 //! used whenever this macOS has it; ScreenCaptureKit's screenshot call is the fallback. Both
 //! need the Screen Recording permission. Nothing here keeps a timer, stream or observer: a
 //! capture runs on its own thread and ends.

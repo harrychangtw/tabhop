@@ -1,4 +1,4 @@
-//! Raw bindings to the C APIs Flit needs: Accessibility, CoreGraphics window lists and event
+//! Raw bindings to the C APIs Tabhop needs: Accessibility, CoreGraphics window lists and event
 //! taps, CoreFoundation, and a few private SkyLight calls loaded at run time.
 #![allow(non_upper_case_globals, non_snake_case, dead_code)]
 
@@ -246,7 +246,7 @@ impl Drop for Cf {
     }
 }
 
-// SAFETY: the CF objects Flit holds (AX elements, strings, arrays) are immutable and their
+// SAFETY: the CF objects Tabhop holds (AX elements, strings, arrays) are immutable and their
 // retain counts are atomic.
 unsafe impl Send for Cf {}
 unsafe impl Sync for Cf {}

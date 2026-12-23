@@ -1,22 +1,19 @@
 #!/bin/sh
-# Builds target/Flit.app from a release build and signs it.
+# Builds target/Tabhop.app from a release build and signs it.
 #
-# Signs with the "Flit Local Dev" certificate when the login keychain has it, so the
-# Accessibility grant survives rebuilds. Without it the signature is ad hoc and macOS asks
-# for the grant again after every build.
+# TABHOP_SIGN_ID names a code-signing certificate in the login keychain. With one, macOS keeps
+# the app's permissions across rebuilds. Without it the signature is ad hoc and macOS asks for
+# them again after every build.
 set -eu
 cd "$(dirname "$0")"
-cargo build --release
-app=target/Flit.app
+cargo build --release --locked
+app=target/Tabhop.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp bundle/Info.plist "$app/Contents/Info.plist"
-cp target/release/flit "$app/Contents/MacOS/flit"
-identity="Flit Local Dev"
-if security find-identity -p codesigning | grep -q "\"$identity\""; then
-    codesign --force --sign "$identity" "$app"
-else
-    echo "bundle.sh: no \"$identity\" certificate, signing ad hoc" >&2
-    codesign --force --sign - "$app"
+cp target/release/tabhop "$app/Contents/MacOS/tabhop"
+if [ -z "${TABHOP_SIGN_ID:-}" ]; then
+    echo "bundle.sh: TABHOP_SIGN_ID is not set, signing ad hoc" >&2
 fi
+codesign --force --sign "${TABHOP_SIGN_ID:--}" "$app"
 echo "$app"

@@ -1,7 +1,7 @@
 //! Zen tabs' favicons, from the session file Zen saves every few seconds
 //! (`sessionstore-backups/recovery.jsonlz4`): Accessibility does not show them. Each tab
 //! there has its `zenSyncId`, the DOM id the tab has in the AX tree, and its favicon as a
-//! data URI. Read only when a tab list opens, and parsed again only once the file changed
+//! data URI. Read only when a tab list opens, and parsed again only once the file changed.
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;

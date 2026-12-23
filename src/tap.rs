@@ -1,5 +1,5 @@
 //! The keyboard event tap that takes over Cmd+Tab. It lives in this process only, so when
-//! Flit quits or crashes the system switcher works again with nothing to undo.
+//! Tabhop quits or crashes the system switcher works again with nothing to undo.
 #![allow(non_upper_case_globals)]
 
 use crate::ffi::*;
@@ -91,7 +91,7 @@ pub fn start(sink: Sink) -> bool {
     let _ = SINK.set(sink);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("flit-tap".into())
+        .name("tabhop-tap".into())
         .spawn(move || unsafe {
             let mask = (1u64 << kCGEventKeyDown)
                 | (1u64 << kCGEventKeyUp)
