@@ -7,8 +7,8 @@ use crate::windows::Window;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSFont, NSImage, NSImageView,
-    NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSFont, NSImage, NSImageScaling,
+    NSImageView, NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
     NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
@@ -265,6 +265,9 @@ impl Row {
         bg.setContentViewMargins(NSSize::new(0.0, 0.0));
         let icon =
             NSImageView::initWithFrame(mtm.alloc(), rect(8.0, (ROW_H - ICON) / 2.0, ICON, ICON));
+        // Every icon fills the same box, whatever size its image says it is: favicons come
+        // as 16 px ICOs, 256 px PNGs or SVGs of any size.
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         label.setFrame(rect(
             8.0 + ICON + 10.0,

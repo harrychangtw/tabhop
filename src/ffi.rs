@@ -52,6 +52,12 @@ unsafe extern "C" {
         attr: CFTypeRef,
         out: *mut CFTypeRef,
     ) -> AXError;
+    pub fn AXUIElementCopyMultipleAttributeValues(
+        el: CFTypeRef,
+        attrs: CFTypeRef,
+        options: u32,
+        out: *mut CFTypeRef,
+    ) -> AXError;
     pub fn AXUIElementSetAttributeValue(
         el: CFTypeRef,
         attr: CFTypeRef,

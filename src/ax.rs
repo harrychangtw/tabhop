@@ -57,6 +57,18 @@ pub fn attr(el: &Cf, name: &str) -> Option<Cf> {
     }
 }
 
+/// Several attributes in one round trip: a CFArray in the order of `names` (a CFArray of
+/// CFStrings), holding an error value for each one missing.
+pub fn attrs(el: &Cf, names: &Cf) -> Option<Cf> {
+    let mut out: CFTypeRef = std::ptr::null();
+    let err = unsafe { AXUIElementCopyMultipleAttributeValues(el.0, names.0, 0, &mut out) };
+    if err == kAXErrorSuccess {
+        Cf::new(out)
+    } else {
+        None
+    }
+}
+
 pub fn attr_string(el: &Cf, name: &str) -> Option<String> {
     attr(el, name).and_then(|v| string_of(v.0))
 }

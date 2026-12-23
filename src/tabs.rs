@@ -4,9 +4,9 @@
 //! as VoiceOver does, and only for tabs on screen (not a hidden sidebar).
 
 use crate::ax;
-use crate::ffi::{Cf, array_items, bool_of};
+use crate::ffi::{Cf, array_items, bool_of, cfarray, cfstr, string_of};
 use objc2_app_kit::NSRunningApplication;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How deep under the window the walk looks for tab groups.
@@ -180,8 +180,8 @@ pub struct Read<N> {
 /// Switches `pid`'s tree on and reads the tabs under its window `win`. The tree stays on
 /// while the returned `FullTree` lives, so the tabs can still be pressed.
 pub fn open(pid: i32, win: &Cf) -> (FullTree, Read<Cf>) {
-    let walk = || find_tabs(win.clone());
-    let tree = FullTree::on(pid, || walk().visited);
+    let walk = |from: Option<&Cf>| find_tabs(from.unwrap_or(win).clone());
+    let tree = FullTree::on(pid, || walk(None).visited);
     let read = match tree.building_from() {
         Some(before) => {
             let mut read = settle(walk, before, BUILD_WAIT, RETRY_PAUSE, STEADY);
@@ -191,7 +191,7 @@ pub fn open(pid: i32, win: &Cf) -> (FullTree, Read<Cf>) {
         }
         None => {
             // On already, so built: one walk is the answer.
-            let found = walk();
+            let found = walk(None);
             let built = !found.tabs.is_empty() || found.groups > 0;
             Read {
                 found,
@@ -213,7 +213,7 @@ const STEADY: Duration = Duration::from_millis(50);
 /// one that found some is ignored. With no tabs, the tree is built once it is larger than
 /// `before` and its node count holds for `steady`.
 fn settle<N>(
-    mut walk: impl FnMut() -> Found<N>,
+    mut walk: impl FnMut(Option<&N>) -> Found<N>,
     before: usize,
     wait: Duration,
     pause: Duration,
@@ -224,9 +224,11 @@ fn settle<N>(
     let mut tabs: Option<Found<N>> = None;
     let mut same_since: Option<(usize, Instant)> = None;
     loop {
-        let found = walk();
+        // A walk that found tabs is checked from its tab group down, the only part that
+        // can still change, and without a pause: the walk before took longer than one.
+        let found = walk(tabs.as_ref().and_then(|t| t.group.as_ref()));
         walks += 1;
-        let out_of_time = start.elapsed() + pause > wait;
+        let out_of_time = start.elapsed() + pause >= wait;
         if !found.tabs.is_empty() {
             let agrees = tabs.as_ref().map(|t| t.tabs.len()) == Some(found.tabs.len());
             if agrees || out_of_time {
@@ -263,7 +265,9 @@ fn settle<N>(
                 };
             }
         }
-        std::thread::sleep(pause);
+        if tabs.is_none() {
+            std::thread::sleep(pause);
+        }
     }
 }
 
@@ -271,6 +275,10 @@ fn settle<N>(
 pub trait Node: Sized {
     fn role(&self) -> Option<String>;
     fn children(&self) -> Vec<Self>;
+    /// Both at once, which for AX is one round trip instead of two.
+    fn role_and_children(&self) -> (Option<String>, Vec<Self>) {
+        (self.role(), self.children())
+    }
     /// The DOM id Gecko gives the node.
     fn id(&self) -> Option<String>;
 }
@@ -289,6 +297,21 @@ impl Node for Cf {
     fn id(&self) -> Option<String> {
         ax::attr_string(self, "AXDOMIdentifier")
     }
+
+    fn role_and_children(&self) -> (Option<String>, Vec<Cf>) {
+        static NAMES: OnceLock<Cf> = OnceLock::new();
+        let names = NAMES.get_or_init(|| cfarray(&[&cfstr("AXRole"), &cfstr("AXChildren")]));
+        let Some(values) = ax::attrs(self, names) else {
+            return (None, Vec::new());
+        };
+        let values = array_items(values.0);
+        let role = values.first().and_then(|&v| string_of(v));
+        let children = values
+            .get(1)
+            .map(|&v| array_items(v).into_iter().map(Cf::retain).collect())
+            .unwrap_or_default();
+        (role, children)
+    }
 }
 
 /// The DOM id of Zen's essentials, the pinned icons above every workspace. Their tabs are
@@ -303,6 +326,8 @@ pub struct Found<N> {
     pub visited: usize,
     /// Tab groups seen.
     pub groups: usize,
+    /// The first tab group, where a walk to check this one can start.
+    pub group: Option<N>,
 }
 
 /// Finds the tabs under `root`: every `AXRadioButton` inside an `AXTabGroup`, depth first
@@ -314,6 +339,7 @@ pub fn find_tabs<N: Node>(root: N) -> Found<N> {
         tabs: Vec::new(),
         visited: 0,
         groups: 0,
+        group: None,
     };
     walk(root, 0, false, false, &mut found);
     found
@@ -322,7 +348,11 @@ pub fn find_tabs<N: Node>(root: N) -> Found<N> {
 /// `in_group`: under a tab group; `top`: a tab group's direct child.
 fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut Found<N>) {
     found.visited += 1;
-    let role = node.role();
+    let (role, children) = if depth < MAX_DEPTH {
+        node.role_and_children()
+    } else {
+        (node.role(), Vec::new())
+    };
     let in_group = match role.as_deref() {
         Some("AXWebArea") => return,
         Some("AXGroup") if top && node.id().as_deref() == Some(ESSENTIALS) => return,
@@ -336,11 +366,12 @@ fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut F
         }
         _ => in_group,
     };
-    if depth < MAX_DEPTH {
-        let top = role.as_deref() == Some("AXTabGroup");
-        for child in node.children() {
-            walk(child, depth + 1, in_group, top, found);
-        }
+    let top = role.as_deref() == Some("AXTabGroup");
+    for child in children {
+        walk(child, depth + 1, in_group, top, found);
+    }
+    if top && found.group.is_none() {
+        found.group = Some(node);
     }
 }
 
@@ -493,15 +524,16 @@ mod tests {
     }
 
     /// A walk that returns each `(tabs, nodes)` in turn, then the last one again.
-    fn walks(results: Vec<(usize, usize)>) -> impl FnMut() -> Found<()> {
+    fn walks(results: Vec<(usize, usize)>) -> impl FnMut(Option<&()>) -> Found<()> {
         let mut i = 0;
-        move || {
+        move |_| {
             let (tabs, visited) = results[i.min(results.len() - 1)];
             i += 1;
             Found {
                 tabs: vec![(); tabs],
                 visited,
                 groups: usize::from(tabs > 0),
+                group: (tabs > 0).then_some(()),
             }
         }
     }
@@ -513,7 +545,11 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
 
     /// `settle` with no pause and no steady time, so walks are counted exactly.
-    fn settle_now(walk: impl FnMut() -> Found<()>, before: usize, wait: Duration) -> Read<()> {
+    fn settle_now(
+        walk: impl FnMut(Option<&()>) -> Found<()>,
+        before: usize,
+        wait: Duration,
+    ) -> Read<()> {
         settle(walk, before, wait, Duration::ZERO, Duration::ZERO)
     }
 
@@ -628,6 +664,39 @@ mod tests {
         let names: Vec<&str> = found.tabs.iter().map(|t| t.1[0].0).collect();
         // A group named so deeper down is not Zen's essentials.
         assert_eq!(names, ["1", "2"]);
+    }
+
+    #[test]
+    fn settle_checks_from_the_tab_group_found() {
+        let mut from = Vec::new();
+        let walk = |g: Option<&()>| {
+            from.push(g.is_some());
+            Found {
+                tabs: vec![(); 3],
+                visited: 50,
+                groups: 1,
+                group: Some(()),
+            }
+        };
+        let r = settle(walk, 6, WAIT, Duration::from_secs(1), Duration::ZERO);
+        assert_eq!(r.found.tabs.len(), 3);
+        assert_eq!(from, [false, true]);
+    }
+
+    #[test]
+    fn keeps_the_first_tab_group_to_walk_from() {
+        let tree = T(
+            "AXWindow",
+            vec![
+                T("AXTabGroup", vec![tab("a")]),
+                T("AXTabGroup", vec![tab("b")]),
+            ],
+        );
+        let found = find_tabs(tree);
+        let group = found.group.expect("a group");
+        assert_eq!(group.1[0].1[0].0, "a");
+        // Walked from the group, it finds the same tabs.
+        assert_eq!(find_tabs(group).tabs.len(), 1);
     }
 
     #[test]
