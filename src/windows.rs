@@ -149,11 +149,11 @@ pub fn space_of(w: &Window) -> Option<i64> {
 }
 
 /// Starts an instant switch to the Space of `w`, if that is another Space: the Space the
-/// swipe heads for. Call `focus` once it is current, so the window server does not start its
-/// own slide while the Dock is still switching.
-pub fn swipe_to_space(w: &Window) -> Option<i64> {
+/// swipe heads for and the number of Spaces swiped. Call `focus` once it is current, so the
+/// window server does not start its own slide while the Dock is still switching.
+pub fn swipe_to_space(w: &Window) -> Option<(i64, usize)> {
     let space = space_of(w)?;
-    swipe::to_space(space).then_some(space)
+    Some((space, swipe::to_space(space)?))
 }
 
 /// Brings a window forward, switching Space, unhiding its app or restoring it as needed.

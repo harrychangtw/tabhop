@@ -4,6 +4,7 @@ mod app;
 mod ax;
 mod ffi;
 mod keys;
+mod landing;
 mod model;
 mod mru;
 mod observe;
@@ -120,7 +121,7 @@ fn space_jump(n: usize) {
         std::process::exit(1);
     };
     let mut posted = false;
-    let took = time_space_change(Some(sp.id), || posted = swipe::to_space(sp.id));
+    let took = time_space_change(Some(sp.id), || posted = swipe::to_space(sp.id).is_some());
     if !posted {
         eprintln!("flit: no swipe posted (Space {n} is current, or more than one display)");
         std::process::exit(1);

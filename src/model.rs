@@ -311,7 +311,8 @@ impl Model {
     }
 }
 
-fn frontmost_pid() -> Option<i32> {
+/// The pid of the frontmost app, if any.
+pub fn frontmost_pid() -> Option<i32> {
     objc2_app_kit::NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map(|a| a.processIdentifier())

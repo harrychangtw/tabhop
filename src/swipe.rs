@@ -25,21 +25,16 @@ pub fn plan(spaces: &[i64], current: i64, target: i64) -> Option<(Dir, usize)> {
     }
 }
 
-/// Moves to Space `target` by swipes. False, with nothing posted, when it is current, not
-/// found, or the Mac has more than one display: a swipe acts on the display under the pointer,
-/// which may not be the one holding `target`.
-pub fn to_space(target: i64) -> bool {
+/// Moves to Space `target` by swipes: the number of Spaces swiped. `None`, with nothing
+/// posted, when it is current, not found, or the Mac has more than one display: a swipe acts
+/// on the display under the pointer, which may not be the one holding `target`.
+pub fn to_space(target: i64) -> Option<usize> {
     let displays = server::displays();
     let [d] = displays.as_slice() else {
-        return false;
+        return None;
     };
-    let Some(current) = d.current else {
-        return false;
-    };
-    match plan(&d.ids(), current, target) {
-        Some((dir, steps)) => jump(dir, steps),
-        None => false,
-    }
+    let (dir, steps) = plan(&d.ids(), d.current?, target)?;
+    jump(dir, steps).then_some(steps)
 }
 
 /// Swipes `steps` Spaces in `dir` on the display under the pointer. Every event is built
