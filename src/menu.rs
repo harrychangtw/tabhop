@@ -4,11 +4,11 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSApplicationActivationOptions, NSControlStateValue,
-    NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu,
-    NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+    NSControlStateValue, NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn,
+    NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 /// The menu-bar item and its menu. Kept for as long as the item should show.
@@ -42,9 +42,7 @@ define_class!(
     impl Delegate {
         #[unsafe(method(toggleLogin:))]
         fn toggle_login(&self, _sender: &NSMenuItem) {
-            if let Err(e) = toggle_login() {
-                alert(self.mtm(), &e);
-            }
+            toggle_login();
         }
     }
 );
@@ -112,33 +110,21 @@ fn mark(status: SMAppServiceStatus) -> NSControlStateValue {
     }
 }
 
-/// Registers this app as a login item, or takes it off the list. One that is switched off in
-/// System Settings can only be switched on there, so that opens instead.
-fn toggle_login() -> Result<(), Retained<NSError>> {
+/// Registers this app as a login item, or takes it off the list. Opens the list in System
+/// Settings when only the user can change it there: the item is switched off, or macOS refused.
+fn toggle_login() {
     let app = unsafe { SMAppService::mainAppService() };
-    match login_status() {
+    let done = match login_status() {
         SMAppServiceStatus::Enabled => unsafe { app.unregisterAndReturnError() },
         SMAppServiceStatus::RequiresApproval => {
             unsafe { SMAppService::openSystemSettingsLoginItems() };
-            Ok(())
+            return;
         }
         _ => unsafe { app.registerAndReturnError() },
-    }
-}
-
-/// Says why the login item could not be changed, and waits for OK.
-fn alert(mtm: MainThreadMarker, e: &NSError) {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Start at login could not be changed"));
-    alert.setInformativeText(&e.localizedDescription());
-    // A menu-bar app is never the active one, and its alert would open behind other windows. The
-    // app in use gets the focus back after it.
-    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
-    #[allow(deprecated)]
-    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-    alert.runModal();
-    if let Some(app) = front {
-        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    };
+    if let Err(e) = done {
+        eprintln!("tabhop: Start at login: {}", e.localizedDescription());
+        unsafe { SMAppService::openSystemSettingsLoginItems() };
     }
 }
 

@@ -106,8 +106,8 @@ the pinned icons above every workspace, are left out.
 Click the stack of rectangles in the menu bar.
 
 - **Start at login** is ticked when macOS will start Tabhop. A dash means it was switched off in
-  System Settings > General > Login Items; choosing it then opens that page. Move Tabhop to
-  `/Applications` before you turn this on.
+  System Settings > General > Login Items. Choosing it then opens that page, as it does if macOS
+  refuses the change. Move Tabhop to `/Applications` before you turn this on.
 - **Quit Tabhop** gives Cmd+Tab back to macOS at once. So does a crash: the keyboard hook lives
   only in Tabhop's process.
 
