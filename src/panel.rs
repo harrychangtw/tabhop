@@ -1,6 +1,6 @@
 //! The switcher panel: built once, filled and shown on demand. A non-activating panel, so
 //! showing it never takes the focus from the window you are in. A list of rows; with
-//! thumbnails on (010 spike), a grid of tiles, thumbnail above icon and title.
+//! thumbnails on, a grid of tiles, thumbnail above icon and title.
 
 use crate::mru;
 use crate::windows::Window;

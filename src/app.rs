@@ -48,7 +48,7 @@ struct State {
     generation: u64,
     /// The instant Space switch in flight.
     landing: Landing<Window>,
-    /// Thumbnails on open, with this capture call (`FLIT_THUMBS`, 010 spike).
+    /// Thumbnails on open with this capture call; `None` without Screen Recording.
     thumbs: Option<Backend>,
     /// Stops this opening's captures when it closes.
     capturing: Option<thumbs::Cancel>,
@@ -131,8 +131,8 @@ const BENCH_EVERY: Duration = Duration::from_millis(800);
 const BENCH_OPEN: Duration = Duration::from_millis(500);
 
 /// Opens the panel `n` times, invisibly and without the keyboard tap, as Cmd+Tab held for
-/// half a second would, then prints the median and worst times and exits. Thumbnails
-/// follow `FLIT_THUMBS`, as when running.
+/// half a second would, then prints the median and worst times and exits. Thumbnails are
+/// on when Screen Recording is granted, as when running.
 pub fn bench(n: usize) {
     let mtm = MainThreadMarker::new().expect("Flit must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
@@ -230,10 +230,9 @@ fn watch_trust() {
 fn start(mtm: MainThreadMarker, trace: bool) {
     let workspace = observe::start(on_event);
     let mut model = Model::load();
-    let thumbs = std::env::var("FLIT_THUMBS")
-        .ok()
-        .and_then(|b| Backend::parse(&b))
-        .filter(|b| b.available() && thumbs::granted());
+    // Checked once: macOS applies a new Screen Recording grant at the next launch. Never
+    // asks for it; without it the panel is the plain list.
+    let thumbs = thumbs::granted().then(Backend::pick).flatten();
     let mut panel = Panel::new(mtm, thumbs.is_some());
     panel.warm(&model.switch_list(), &model.app_names());
     let state = State {
@@ -416,13 +415,7 @@ impl State {
             .and_then(panel::screen_under_mouse)
             .map_or(2.0, |s| s.backingScaleFactor());
         let on_shot = move |shot| DispatchQueue::main().exec_async(move || on_thumb(g, shot));
-        self.capturing = Some(thumbs::start(
-            backend,
-            wids,
-            scale,
-            thumbs::WORKERS,
-            on_shot,
-        ));
+        self.capturing = Some(thumbs::start(backend, wids, scale, on_shot));
     }
 
     /// Puts one arrived thumbnail in its row; traces the opening once all have come.

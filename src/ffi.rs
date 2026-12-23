@@ -109,12 +109,6 @@ unsafe extern "C" {
     pub fn CGEventCreateFromData(alloc: CFTypeRef, data: CFTypeRef) -> CGEventRef;
     pub fn CGEventPost(tap: u32, event: CGEventRef);
     pub fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
-    pub fn CGImageGetWidth(image: CFTypeRef) -> usize;
-    pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
-    pub fn CGImageGetBytesPerRow(image: CFTypeRef) -> usize;
-    pub fn CGImageGetBitsPerPixel(image: CFTypeRef) -> usize;
-    pub fn CGImageGetDataProvider(image: CFTypeRef) -> CFTypeRef;
-    pub fn CGDataProviderCopyData(provider: CFTypeRef) -> CFTypeRef;
     pub fn CGColorSpaceCreateDeviceRGB() -> CFTypeRef;
     pub fn CGBitmapContextCreate(
         data: *mut c_void,
@@ -129,7 +123,6 @@ unsafe extern "C" {
     pub fn CGContextDrawImage(ctx: CFTypeRef, rect: CGRect, image: CFTypeRef);
     pub fn CGContextSetInterpolationQuality(ctx: CFTypeRef, quality: i32);
     pub fn CGPreflightScreenCaptureAccess() -> bool;
-    pub fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
