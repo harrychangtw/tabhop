@@ -151,13 +151,8 @@ const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 fn on_event(e: Event) {
     STATE.with_borrow_mut(|s| {
         let Some(st) = s.as_mut() else { return };
-        if let Some(tr) = &st.trace {
-            eprintln!(
-                "event t={:.3} {}",
-                tr.started.elapsed().as_secs_f64(),
-                e.name()
-            );
-        }
+        let t = Instant::now();
+        let name = e.name();
         match &e {
             Event::Terminated(pid) => st.panel.forget_app(*pid),
             Event::Launched(app) => {
@@ -173,6 +168,13 @@ fn on_event(e: Event) {
             _ => {}
         }
         st.model.apply(e);
+        if let Some(tr) = &st.trace {
+            eprintln!(
+                "event t={:.3} {name} handled_ms={:.3}",
+                tr.started.elapsed().as_secs_f64(),
+                ms(t.elapsed())
+            );
+        }
     });
 }
 
