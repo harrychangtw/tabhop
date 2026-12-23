@@ -10,6 +10,8 @@
 	<string>com.harrychangtw.tabhop</string>
 	<key>CFBundleExecutable</key>
 	<string>tabhop</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

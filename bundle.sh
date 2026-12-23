@@ -9,8 +9,9 @@ cd "$(dirname "$0")"
 cargo build --release --locked
 app=target/Tabhop.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp bundle/Info.plist "$app/Contents/Info.plist"
+cp bundle/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp target/release/tabhop "$app/Contents/MacOS/tabhop"
 if [ -z "${TABHOP_SIGN_ID:-}" ]; then
     echo "bundle.sh: TABHOP_SIGN_ID is not set, signing ad hoc" >&2
