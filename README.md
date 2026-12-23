@@ -84,6 +84,7 @@ Tabhop makes no network connections.
 | Esc | Close without switching |
 | M | Minimise the selected window |
 | Q | Quit the selected window's app |
+| Shift+3, 4 or 5 | Take a screenshot as usual; Cmd+Shift+3 keeps the panel in it |
 
 The panel opens on the screen under the pointer. Minimised windows and the windows of hidden apps
 come last. A window you minimise with M stays minimised when you let go of Cmd.

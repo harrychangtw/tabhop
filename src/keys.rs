@@ -13,6 +13,8 @@ pub const KEY_UP: u16 = 126;
 pub const KEY_M: u16 = 46;
 pub const KEY_Q: u16 = 12;
 pub const KEY_CMD_RIGHT: u16 = 54;
+/// 3, 4 and 5: with Cmd+Shift, macOS's screenshot keys.
+pub const KEY_SCREENSHOT: [u16; 3] = [20, 21, 23];
 pub const KEY_CMD_LEFT: u16 = 55;
 
 /// A keyboard event as the tap sees it.
@@ -99,6 +101,10 @@ impl Switch {
                         swallow: false,
                         command: Some(Command::Cancel),
                     };
+                }
+                if self.open && shift && KEY_SCREENSHOT.contains(&key) {
+                    // Cmd+Shift+3, 4 or 5 reach macOS, so the panel can be photographed.
+                    return PASS;
                 }
                 let command = if key == KEY_TAB && cmd {
                     Some(if self.open {
@@ -370,6 +376,19 @@ mod tests {
         assert!(!s.is_open());
         assert_eq!(s.feed(Input::Up { key: KEY_A }), PASS);
         assert_eq!(s.feed(down(KEY_A, false, false)), PASS);
+    }
+
+    #[test]
+    fn screenshot_keys_pass_while_open() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        for key in KEY_SCREENSHOT {
+            assert_eq!(s.feed(down(key, true, true)), PASS);
+            assert_eq!(s.feed(Input::Up { key }), PASS);
+        }
+        assert!(s.is_open());
+        // Without Shift, 3 is swallowed like any other key.
+        assert_eq!(s.feed(down(20, true, false)), eat(None));
     }
 
     #[test]
