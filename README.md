@@ -38,13 +38,13 @@ Switch on Flit; it starts by itself once the grant applies.
 | arrows | move the selection |
 | release Cmd, or Return | switch to the selected window |
 | Esc | close without switching |
-| M | minimise the selected window |
+| M | minimise the selected window (it stays minimised when you let go) |
 | Q | quit the selected window's app |
 
 M and Q are key positions on a US layout, as the other shortcuts are.
 
 A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
-100 ms before it shows. Minimised windows and hidden apps' windows are listed last.
+100 ms before it shows, on the screen under the pointer. Minimised windows and hidden apps' windows are listed last.
 
 ## Quit
 
