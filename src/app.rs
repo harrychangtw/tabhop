@@ -42,23 +42,27 @@ struct State {
     minimized_now: HashSet<u32>,
     /// Counts openings, so a late Show for an earlier one is ignored.
     generation: u64,
-    /// A window waiting for the swipe to its Space to land.
+    /// A window waiting for the swipe in flight to land.
     pending: Option<Pending>,
+    /// Off for the rest of the session once a swipe did not land in time.
+    swipes: bool,
     trace: Option<Trace>,
     _workspace: Workspace,
 }
 
-/// A window to bring forward once `space` is current, or when `SWIPE_TIMEOUT` passes.
+/// A window to bring forward once the swipe in flight lands on `space`, or when
+/// `SWIPE_TIMEOUT` passes.
 struct Pending {
     win: Window,
+    /// Where the swipe in flight is heading.
     space: i64,
-    /// The opening it was chosen in.
+    /// The opening that posted the swipe, which its timeout names.
     generation: u64,
 }
 
 /// Longest wait for a swipe to land before the window is brought forward anyway; the Dock
-/// lands in 25 to 70 ms.
-const SWIPE_TIMEOUT: Duration = Duration::from_millis(300);
+/// lands in 22 to 67 ms.
+const SWIPE_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Latency trace, printed to stderr when `FLIT_TRACE` is set.
 struct Trace {
@@ -157,6 +161,7 @@ fn start(mtm: MainThreadMarker) {
         minimized_now: HashSet::new(),
         generation: 0,
         pending: None,
+        swipes: true,
         trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
             started: Instant::now(),
             pressed: None,
@@ -176,7 +181,6 @@ fn on_event(e: Event) {
         let t = Instant::now();
         let name = e.name();
         match &e {
-            Event::SpaceChanged => st.finish_swipe(None),
             Event::Terminated(pid) => st.panel.forget_app(*pid),
             Event::Launched(app) => {
                 let pid = app.pid;
@@ -190,7 +194,12 @@ fn on_event(e: Event) {
             }
             _ => {}
         }
+        let space_changed = matches!(e, Event::SpaceChanged);
         st.model.apply(e);
+        // After the model's own update, so the window just focused stays first.
+        if space_changed {
+            st.finish_swipe(None);
+        }
         if let Some(tr) = &st.trace {
             eprintln!(
                 "event t={:.3} {name} handled_ms={:.3}",
@@ -281,25 +290,26 @@ impl State {
             && !self.minimized_now.contains(&w.wid)
         {
             self.model.touch(w.wid);
-            // While a swipe is still landing its Space snapshot is stale: no second swipe.
-            let in_flight = self.pending.take().is_some();
-            match (!in_flight).then(|| windows::swipe_to_space(&w)).flatten() {
-                Some(space) => {
-                    let g = self.generation;
-                    self.pending = Some(Pending {
-                        win: w,
-                        space,
-                        generation: g,
-                    });
-                    after(SWIPE_TIMEOUT, move || {
-                        STATE.with_borrow_mut(|s| {
-                            if let Some(st) = s.as_mut() {
-                                st.finish_swipe(Some(g));
-                            }
-                        })
-                    });
-                }
-                None => windows::focus(&w),
+            if let Some(p) = self.pending.as_mut() {
+                // A swipe is still landing and the Space snapshot is stale: this window
+                // replaces the waiting one and is brought forward when that swipe lands.
+                p.win = w;
+            } else if let Some(space) = self.swipes.then(|| windows::swipe_to_space(&w)).flatten() {
+                let g = self.generation;
+                self.pending = Some(Pending {
+                    win: w,
+                    space,
+                    generation: g,
+                });
+                after(SWIPE_TIMEOUT, move || {
+                    STATE.with_borrow_mut(|s| {
+                        if let Some(st) = s.as_mut() {
+                            st.finish_swipe(Some(g));
+                        }
+                    })
+                });
+            } else {
+                windows::focus(&w);
             }
         }
         self.close();
@@ -307,14 +317,22 @@ impl State {
 
     /// Brings the pending window forward once its Space is current. `timeout` names the
     /// opening whose wait ran out: its window is brought forward wherever the Dock is.
+    /// A swipe that never lands turns swipes off, so later switches do not wait for nothing.
     fn finish_swipe(&mut self, timeout: Option<u64>) {
         let Some(p) = &self.pending else { return };
-        let ready = match timeout {
-            Some(g) => g == p.generation,
-            None => server::is_current(p.space),
-        };
-        if ready && let Some(p) = self.pending.take() {
+        if timeout.is_some_and(|g| g != p.generation) {
+            return;
+        }
+        if !server::is_current(p.space) {
+            if timeout.is_none() {
+                return;
+            }
+            eprintln!("flit: a Space swipe did not land; using the normal switch from now on");
+            self.swipes = false;
+        }
+        if let Some(p) = self.pending.take() {
             windows::focus(&p.win);
+            self.model.touch(p.win.wid);
         }
     }
 

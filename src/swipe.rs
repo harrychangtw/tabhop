@@ -48,17 +48,18 @@ pub fn to_space(target: i64) -> bool {
 /// for.
 pub fn jump(dir: Dir, steps: usize) -> bool {
     let sign = sign(dir, natural_scrolling());
-    // The Dock needs all three phases; with two, Mission Control stops responding.
-    let one: Option<Vec<Cf>> = [PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED]
-        .into_iter()
+    // The Dock needs all three phases; with two, Mission Control stops responding. Each
+    // step gets its own events and timestamps, so none looks like a repeat of another.
+    let phases = [PHASE_BEGAN, PHASE_CHANGED, PHASE_ENDED];
+    let Some(events) = (0..steps)
+        .flat_map(|_| phases)
         .map(|phase| phase_events(phase, sign))
         .collect::<Option<Vec<[Cf; 2]>>>()
-        .map(|v| v.into_iter().flatten().collect());
-    let Some(one) = one else { return false };
-    for _ in 0..steps {
-        for ev in &one {
-            unsafe { CGEventPost(kCGSessionEventTap, ev.0 as CGEventRef) };
-        }
+    else {
+        return false;
+    };
+    for ev in events.iter().flatten() {
+        unsafe { CGEventPost(kCGSessionEventTap, ev.0 as CGEventRef) };
     }
     true
 }
