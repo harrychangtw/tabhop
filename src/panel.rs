@@ -284,9 +284,10 @@ impl Row {
             let y = (th - THUMB_H - m - TILE_ICON) / 2.0;
             (
                 rect(m, y, TILE_ICON, TILE_ICON),
+                // 1 pt below the icon's box, so the text sits on its centre.
                 rect(
                     m + TILE_ICON + 6.0,
-                    y,
+                    y - 1.0,
                     tw - 2.0 * m - TILE_ICON - 6.0,
                     TILE_ICON,
                 ),
