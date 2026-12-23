@@ -8,15 +8,11 @@ use crate::server;
 use crate::windows::{self, App, Window};
 use std::collections::{HashMap, HashSet};
 
-/// How many times an app that refuses an observer is read again before Flit gives up on it.
-const MAX_ATTEMPTS: u8 = 3;
-
 struct AppState {
     app: App,
-    /// `None` until the app answers Accessibility; retried after launch and when it activates.
+    /// `None` until the app answers Accessibility; retried after launch and whenever it
+    /// activates (cheap: no window read unless the observer then starts).
     observer: Option<AppObserver>,
-    /// Failed observer attempts so far.
-    attempts: u8,
 }
 
 #[derive(Default)]
@@ -96,16 +92,12 @@ impl Model {
         }
     }
 
-    /// Reads an app's windows again if it has no observer yet: an app launched in the
-    /// background is not ready for Accessibility at launch, and nothing else would notice
-    /// its windows until it activates.
+    /// Tries again to observe an app that was not ready for Accessibility, and reads its
+    /// windows once that works: an app launched in the background would otherwise go
+    /// unnoticed until it activates.
     pub fn retry(&mut self, pid: i32) {
-        if self
-            .apps
-            .get(&pid)
-            .is_some_and(|a| a.observer.is_none() && a.attempts < MAX_ATTEMPTS)
-        {
-            self.add_windows_of(pid);
+        if self.observe(pid) {
+            self.read_windows_of(pid);
         }
     }
 
@@ -113,8 +105,9 @@ impl Model {
         match e {
             Event::Launched(app) => {
                 let pid = app.pid;
-                self.track(app);
-                self.add_windows_of(pid);
+                if self.track(app) {
+                    self.read_windows_of(pid);
+                }
             }
             Event::Terminated(pid) => {
                 self.apps.remove(&pid);
@@ -131,9 +124,10 @@ impl Model {
             Event::Activated(pid) => {
                 if !self.apps.contains_key(&pid) {
                     // An app that turned into a regular one after launch.
-                    if let Some(app) = windows::app_by_pid(pid) {
-                        self.track(app);
-                        self.add_windows_of(pid);
+                    if let Some(app) = windows::app_by_pid(pid)
+                        && self.track(app)
+                    {
+                        self.read_windows_of(pid);
                     }
                 } else {
                     self.retry(pid);
@@ -176,45 +170,63 @@ impl Model {
         }
     }
 
-    fn track(&mut self, app: App) {
+    /// Starts tracking an app; false if it already was (a launch seen during `load`).
+    fn track(&mut self, app: App) -> bool {
         let pid = app.pid;
+        if self.apps.contains_key(&pid) {
+            return false;
+        }
         self.apps.insert(
             pid,
             AppState {
                 app,
                 observer: None,
-                attempts: 0,
             },
         );
         self.observe(pid);
+        true
     }
 
     /// Starts observing app `pid` if not yet, and watches its windows already known.
-    fn observe(&mut self, pid: i32) {
+    /// True if the observer started just now.
+    fn observe(&mut self, pid: i32) -> bool {
         let Some(state) = self.apps.get_mut(&pid) else {
-            return;
+            return false;
         };
         if state.observer.is_some() {
-            return;
+            return false;
         }
         state.observer = AppObserver::new(pid);
-        let Some(obs) = state.observer.as_ref() else {
-            state.attempts += 1;
+        if state.observer.is_none() {
+            return false;
+        }
+        let known: Vec<u32> = self
+            .wins
+            .values()
+            .filter(|w| w.pid == pid)
+            .map(|w| w.wid)
+            .collect();
+        for wid in known {
+            self.watch(wid);
+        }
+        true
+    }
+
+    /// Observes one window's title, minimising and closing, if its app is observed.
+    fn watch(&mut self, wid: u32) {
+        let Some(w) = self.wins.get(&wid) else { return };
+        if self.watched.contains(&wid) {
             return;
-        };
-        for w in self.wins.values().filter(|w| w.pid == pid) {
-            if self.watched.insert(w.wid) {
-                obs.watch(w.wid, &w.el);
-            }
+        }
+        if let Some(obs) = self.apps.get(&w.pid).and_then(|a| a.observer.as_ref())
+            && obs.watch(wid, &w.el)
+        {
+            self.watched.insert(wid);
         }
     }
 
-    /// Re-reads one app's windows (all Spaces) and starts observing it if not yet.
-    fn add_windows_of(&mut self, pid: i32) {
-        if !self.apps.contains_key(&pid) {
-            return;
-        }
-        self.observe(pid);
+    /// Reads one app's windows on every Space.
+    fn read_windows_of(&mut self, pid: i32) {
         let elsewhere: HashSet<u32> = server::cg_windows()
             .into_iter()
             .filter(|w| w.pid == pid && !w.onscreen && !server::spaces_of(w.wid).is_empty())
@@ -226,13 +238,10 @@ impl Model {
     }
 
     fn insert(&mut self, w: Window) {
-        if let Some(obs) = self.apps.get(&w.pid).and_then(|a| a.observer.as_ref())
-            && self.watched.insert(w.wid)
-        {
-            obs.watch(w.wid, &w.el);
-        }
-        self.mru.add(w.wid);
-        self.wins.insert(w.wid, w);
+        let wid = w.wid;
+        self.mru.add(wid);
+        self.wins.insert(wid, w);
+        self.watch(wid);
     }
 
     fn forget(&mut self, wid: u32) {
@@ -242,8 +251,12 @@ impl Model {
         self.mru.remove(wid);
     }
 
-    /// The focused window of app `pid` becomes the most recent one.
+    /// The focused window of app `pid` becomes the most recent one. Apps Flit does not
+    /// list (menu-bar utilities) are ignored.
     fn focus_changed(&mut self, pid: i32) {
+        if !self.apps.contains_key(&pid) {
+            return;
+        }
         let Some(el) = ax::focused_window(pid) else {
             return;
         };
@@ -256,6 +269,8 @@ impl Model {
                 None => return,
             }
         }
+        // A watch that failed while the window was being built gets another try.
+        self.watch(wid);
         self.mru.touch(wid);
     }
 }

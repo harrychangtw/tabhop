@@ -82,12 +82,13 @@ impl AppObserver {
         let obs = Cf::new(raw)?;
         let app = crate::ax::app_element(pid);
         let info = pid as usize as *mut c_void;
-        let added = APP_NOTES
-            .iter()
-            .filter(|n| unsafe { AXObserverAddNotification(obs.0 as _, app.0, cfstr(n).0, info) }
-                == kAXErrorSuccess)
-            .count();
-        if added == 0 {
+        // Both are needed; a half-ready app is tried again later rather than kept half
+        // observed.
+        let all = APP_NOTES.iter().all(|n| {
+            let err = unsafe { AXObserverAddNotification(obs.0 as _, app.0, cfstr(n).0, info) };
+            err == kAXErrorSuccess
+        });
+        if !all {
             return None;
         }
         let source = Cf::retain(unsafe { AXObserverGetRunLoopSource(obs.0 as _) });
@@ -95,12 +96,13 @@ impl AppObserver {
         Some(AppObserver { obs, source })
     }
 
-    /// Also observes one window's title, minimising and closing.
-    pub fn watch(&self, wid: u32, el: &Cf) {
+    /// Also observes one window's title, minimising and closing. False unless all took.
+    pub fn watch(&self, wid: u32, el: &Cf) -> bool {
         let info = wid as usize as *mut c_void;
-        for n in WINDOW_NOTES {
-            unsafe { AXObserverAddNotification(self.obs.0 as _, el.0, cfstr(n).0, info) };
-        }
+        WINDOW_NOTES.iter().all(|n| {
+            let err = unsafe { AXObserverAddNotification(self.obs.0 as _, el.0, cfstr(n).0, info) };
+            err == kAXErrorSuccess || err == kAXErrorNotificationAlreadyRegistered
+        })
     }
 }
 

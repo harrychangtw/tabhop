@@ -7,7 +7,7 @@ use crate::keys::{Command, Input, Switch};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::Instant;
 
 /// Receives each command with the moment its key event reached the tap.
@@ -15,6 +15,8 @@ pub type Sink = fn(Command, Instant);
 
 static SINK: OnceLock<Sink> = OnceLock::new();
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+/// Set by the main thread when the switcher closed on its own; read by the next event.
+static CLOSE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static SWITCH: RefCell<Switch> = RefCell::new(Switch::default());
@@ -37,13 +39,19 @@ fn input_of(ty: u32, event: CGEventRef) -> Option<Input> {
         kCGEventKeyUp => Some(Input::Up { key: key() }),
         kCGEventFlagsChanged => Some(Input::Flags {
             cmd: cmd_held(flags),
+            key: key(),
         }),
         _ => None,
     }
 }
 
 fn feed(input: Input, at: Instant) -> bool {
-    let v = SWITCH.with_borrow_mut(|s| s.feed(input));
+    let v = SWITCH.with_borrow_mut(|s| {
+        if CLOSE.swap(false, Ordering::SeqCst) {
+            s.close();
+        }
+        s.feed(input)
+    });
     if let (Some(c), Some(sink)) = (v.command, SINK.get()) {
         sink(c, at);
     }
@@ -62,6 +70,7 @@ extern "C" fn on_event(_: *mut c_void, ty: u32, event: CGEventRef, _: *mut c_voi
         feed(
             Input::Flags {
                 cmd: cmd_held(flags),
+                key: 0,
             },
             at,
         );
@@ -71,6 +80,12 @@ extern "C" fn on_event(_: *mut c_void, ty: u32, event: CGEventRef, _: *mut c_voi
         Some(input) if feed(input, at) => std::ptr::null_mut(),
         _ => event,
     }
+}
+
+/// Tells the tap the switcher closed without a key (its last rows quit), so keys stop
+/// being swallowed.
+pub fn close() {
+    CLOSE.store(true, Ordering::SeqCst);
 }
 
 /// Whether the tap is installed.

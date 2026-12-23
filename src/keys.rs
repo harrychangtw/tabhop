@@ -10,6 +10,8 @@ pub const KEY_DOWN: u16 = 125;
 pub const KEY_UP: u16 = 126;
 pub const KEY_M: u16 = 46;
 pub const KEY_Q: u16 = 12;
+pub const KEY_CMD_RIGHT: u16 = 54;
+pub const KEY_CMD_LEFT: u16 = 55;
 
 /// A keyboard event as the tap sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,9 +26,11 @@ pub enum Input {
     Up {
         key: u16,
     },
-    /// A modifier changed; `cmd` is whether Command is still held.
+    /// A modifier changed; `cmd` is whether Command is held now, `key` the modifier's
+    /// key code (0 when unknown).
     Flags {
         cmd: bool,
+        key: u16,
     },
 }
 
@@ -68,6 +72,12 @@ impl Switch {
     #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Closes the switcher from the app's side (nothing left to list). Held keys keep
+    /// their swallowed key-ups.
+    pub fn close(&mut self) {
+        self.open = false;
     }
 
     pub fn feed(&mut self, input: Input) -> Verdict {
@@ -135,12 +145,21 @@ impl Switch {
                     command: None,
                 }
             }
-            Input::Flags { cmd } => {
-                if self.open && !cmd {
+            Input::Flags { cmd, key } => {
+                if !self.open {
+                    PASS
+                } else if !cmd {
                     self.open = false;
                     Verdict {
                         swallow: false,
                         command: Some(Command::Commit),
+                    }
+                } else if key == KEY_CMD_LEFT || key == KEY_CMD_RIGHT {
+                    // Cmd pressed while it should already be down: its release was missed.
+                    self.open = false;
+                    Verdict {
+                        swallow: false,
+                        command: Some(Command::Cancel),
                     }
                 } else {
                     PASS
@@ -161,6 +180,10 @@ mod tests {
             shift,
             repeat: false,
         }
+    }
+
+    fn flags(cmd: bool) -> Input {
+        Input::Flags { cmd, key: 0 }
     }
 
     fn again(key: u16) -> Input {
@@ -197,7 +220,7 @@ mod tests {
             eat(Some(Command::Move(-1)))
         );
         assert_eq!(
-            s.feed(Input::Flags { cmd: false }),
+            s.feed(flags(false)),
             Verdict {
                 swallow: false,
                 command: Some(Command::Commit)
@@ -253,7 +276,7 @@ mod tests {
             s.feed(down(KEY_ESC, true, false)),
             eat(Some(Command::Cancel))
         );
-        assert_eq!(s.feed(Input::Flags { cmd: false }), PASS);
+        assert_eq!(s.feed(flags(false)), PASS);
         assert_eq!(s.feed(Input::Up { key: KEY_ESC }), eat(None));
     }
 
@@ -289,10 +312,10 @@ mod tests {
         let mut s = Switch::default();
         assert_eq!(s.feed(down(KEY_TAB, false, false)), PASS);
         assert_eq!(s.feed(down(KEY_TAB, false, true)), PASS);
-        assert_eq!(s.feed(Input::Flags { cmd: true }), PASS);
-        assert_eq!(s.feed(Input::Flags { cmd: false }), PASS);
+        assert_eq!(s.feed(flags(true)), PASS);
+        assert_eq!(s.feed(flags(false)), PASS);
         s.feed(down(KEY_TAB, true, false));
-        assert_eq!(s.feed(Input::Flags { cmd: true }), PASS);
+        assert_eq!(s.feed(flags(true)), PASS);
         assert!(s.is_open());
     }
 
@@ -351,9 +374,46 @@ mod tests {
     fn a_passed_key_down_clears_a_stale_hold() {
         let mut s = Switch::default();
         s.feed(down(KEY_TAB, true, false));
-        s.feed(Input::Flags { cmd: false });
+        s.feed(flags(false));
         // Tab's key-up was lost; the next plain Tab must come up normally.
         assert_eq!(s.feed(down(KEY_TAB, false, false)), PASS);
         assert_eq!(s.feed(Input::Up { key: KEY_TAB }), PASS);
+    }
+
+    #[test]
+    fn pressing_cmd_again_while_open_cancels() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        const KEY_SHIFT: u16 = 56;
+        assert_eq!(
+            s.feed(Input::Flags {
+                cmd: true,
+                key: KEY_SHIFT
+            }),
+            PASS
+        );
+        assert!(s.is_open());
+        assert_eq!(
+            s.feed(Input::Flags {
+                cmd: true,
+                key: KEY_CMD_LEFT
+            }),
+            Verdict {
+                swallow: false,
+                command: Some(Command::Cancel)
+            }
+        );
+        assert!(!s.is_open());
+    }
+
+    #[test]
+    fn closing_from_the_app_keeps_held_key_ups() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        s.feed(down(KEY_Q, true, false));
+        s.close();
+        assert!(!s.is_open());
+        assert_eq!(s.feed(Input::Up { key: KEY_Q }), eat(None));
+        assert_eq!(s.feed(flags(false)), PASS);
     }
 }

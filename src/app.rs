@@ -86,8 +86,16 @@ fn ensure_started() {
         return;
     };
     if !ax::trusted() {
+        if STATE.with_borrow(|s| s.is_some()) {
+            // The grant was taken back. Quitting removes the tap with the process, so the
+            // system switcher takes over cleanly; Flit starts again when relaunched.
+            eprintln!("flit: permission revoked, quitting");
+            std::process::exit(0);
+        }
         return;
     }
+    // Set again now: before the grant applied this may have failed.
+    ax::set_global_timeout();
     if STATE.with_borrow(|s| s.is_none()) {
         start(mtm);
     }
@@ -100,8 +108,11 @@ fn ensure_started() {
 /// takes a moment to apply, so check shortly after.
 fn watch_trust() {
     let center = NSDistributedNotificationCenter::defaultCenter();
+    // A new grant takes a moment to apply, so check a few times; each check is idempotent.
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-        after(Duration::from_millis(300), ensure_started);
+        for ms in [300, 1000, 3000] {
+            after(Duration::from_millis(ms), ensure_started);
+        }
     });
     let token = unsafe {
         center.addObserverForName_object_queue_usingBlock(
@@ -260,6 +271,7 @@ impl State {
         windows::quit_app(pid);
         self.items.retain(|w| w.pid != pid);
         if self.items.is_empty() {
+            tap::close();
             self.close();
             return;
         }

@@ -11,6 +11,7 @@ pub type AXError = i32;
 pub type AXObserverRef = *mut c_void;
 
 pub const kAXErrorSuccess: AXError = 0;
+pub const kAXErrorNotificationAlreadyRegistered: AXError = -25209;
 
 pub const kCGWindowListOptionAll: u32 = 0;
 pub const kCGWindowListOptionOnScreenOnly: u32 = 1 << 0;
