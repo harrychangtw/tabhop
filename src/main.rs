@@ -9,12 +9,13 @@ mod mru;
 mod observe;
 mod panel;
 mod server;
+mod tabs;
 mod tap;
 mod windows;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-const USAGE: &str = "usage: flit [list [--titles] | focus WID]";
+const USAGE: &str = "usage: flit [list [--titles] | focus WID | tabs WID [--titles] | tab WID N]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,6 +34,9 @@ fn main() {
         ["list"] => list(false),
         ["list", "--titles"] => list(true),
         ["focus", wid] => focus(wid.parse().unwrap_or(0)),
+        ["tabs", wid] => list_tabs(wid.parse().unwrap_or(0), false),
+        ["tabs", wid, "--titles"] => list_tabs(wid.parse().unwrap_or(0), true),
+        ["tab", wid, n] => switch_tab(wid.parse().unwrap_or(0), n.parse().unwrap_or(0)),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(64);
@@ -85,16 +89,87 @@ fn list(titles: bool) {
 
 /// Brings window `wid` forward, wherever it is.
 fn focus(wid: u32) {
-    let apps = windows::regular_apps();
-    let (wins, _) = windows::all_windows(&apps);
-    match wins.iter().find(|w| w.wid == wid) {
-        Some(w) => {
-            windows::focus(w);
-            println!("focused {wid}");
-        }
-        None => {
-            eprintln!("flit: no window {wid}");
-            std::process::exit(1);
-        }
+    windows::focus(&window_or_exit(wid));
+    println!("focused {wid}");
+}
+
+/// Prints the tabs of browser window `wid` and how long reading them took. Titles show as
+/// their length unless `titles`.
+fn list_tabs(wid: u32, titles: bool) {
+    let w = window_or_exit(wid);
+    let t = std::time::Instant::now();
+    let tree = tabs::FullTree::on(w.pid);
+    let (found, tries) = tabs::read(&w.el, wait_for(&tree));
+    let walked = t.elapsed();
+    for (i, tab) in found.tabs.iter().enumerate() {
+        let title = tabs::title(tab);
+        println!(
+            "{:>3} {}{}",
+            i + 1,
+            if tabs::selected(tab) { "* " } else { "  " },
+            if titles {
+                title
+            } else {
+                format!("<{} chars>", title.chars().count())
+            }
+        );
     }
+    println!(
+        "{} tabs in {:.1} ms ({} nodes, {} {}; with titles {:.1} ms)",
+        found.tabs.len(),
+        walked.as_secs_f64() * 1e3,
+        found.visited,
+        tries,
+        if tree.switched_on() {
+            "walks after switching the tree on"
+        } else {
+            "walks, tree already on"
+        },
+        t.elapsed().as_secs_f64() * 1e3
+    );
+}
+
+/// How long to wait for tabs: only a tree just switched on may still be building.
+fn wait_for(tree: &tabs::FullTree) -> std::time::Duration {
+    if tree.switched_on() {
+        tabs::BUILD_WAIT
+    } else {
+        std::time::Duration::ZERO
+    }
+}
+
+/// Shows tab `n` (1-based, as `tabs` numbers them) of window `wid` and brings it forward.
+fn switch_tab(wid: u32, n: usize) {
+    let w = window_or_exit(wid);
+    let pressed = {
+        let tree = tabs::FullTree::on(w.pid);
+        match tabs::nth(tabs::read(&w.el, wait_for(&tree)).0.tabs, n) {
+            Some(tab) if tabs::press(&tab) => Ok(()),
+            Some(_) => Err(format!("the browser refused to show tab {n}")),
+            None => Err(format!("window {wid} has no tab {n}")),
+        }
+    };
+    // The tree is switched back off before any exit, which would skip its drop.
+    if let Err(e) = pressed {
+        eprintln!("flit: {e}");
+        std::process::exit(1);
+    }
+    windows::focus(&w);
+    println!("showed tab {n} of {wid}");
+}
+
+/// Window `wid`, read from its own app only, or exits with an error.
+fn window_or_exit(wid: u32) -> windows::Window {
+    let found = server::cg_windows()
+        .into_iter()
+        .find(|w| w.wid == wid)
+        .and_then(|cg| {
+            windows::app_windows(cg.pid, &HashSet::from([wid]))
+                .into_iter()
+                .find(|w| w.wid == wid)
+        });
+    found.unwrap_or_else(|| {
+        eprintln!("flit: no window {wid}");
+        std::process::exit(1);
+    })
 }

@@ -57,7 +57,15 @@ comes back the moment Flit stops, even if it crashes.
 target/Flit.app/Contents/MacOS/flit list            # every window, titles shown as lengths
 target/Flit.app/Contents/MacOS/flit list --titles   # with titles
 target/Flit.app/Contents/MacOS/flit focus WID       # bring one window forward
+target/Flit.app/Contents/MacOS/flit tabs WID        # a Zen window's tabs, titles as lengths
+target/Flit.app/Contents/MacOS/flit tabs WID --titles
+target/Flit.app/Contents/MacOS/flit tab WID N       # show tab N and bring the window forward
 ```
+
+`tabs` and `tab` are a spike for browser tabs in the switcher, tried on Zen only. Zen shows its
+tabs to Accessibility only while a client has `AXEnhancedUserInterface` set on it, so Flit sets
+it for the read and clears it after. Tabs in a hidden sidebar (Zen's compact mode) are not
+readable.
 
 Run from a terminal, these need the terminal itself to have the grant; through the app bundle
 they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
