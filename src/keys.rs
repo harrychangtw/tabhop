@@ -41,6 +41,10 @@ pub enum Command {
         back: bool,
     },
     Move(i32),
+    /// Right arrow: into the selected window's tabs, or the next row.
+    Drill,
+    /// Left arrow: back to the window list, or the previous row.
+    Back,
     Commit,
     Cancel,
     /// Minimise the selected window; the panel stays open.
@@ -109,8 +113,10 @@ impl Switch {
                             self.open = false;
                             Some(Command::Commit)
                         }
-                        KEY_LEFT | KEY_UP => Some(Command::Move(-1)),
-                        KEY_RIGHT | KEY_DOWN => Some(Command::Move(1)),
+                        KEY_UP => Some(Command::Move(-1)),
+                        KEY_DOWN => Some(Command::Move(1)),
+                        KEY_LEFT => Some(Command::Back),
+                        KEY_RIGHT => Some(Command::Drill),
                         // Holding M or Q acts once, never on the next row too.
                         KEY_M if !repeat => Some(Command::Minimize),
                         KEY_Q if !repeat => Some(Command::Quit),
@@ -240,7 +246,7 @@ mod tests {
         s.feed(down(KEY_TAB, true, false));
         assert_eq!(
             s.feed(down(KEY_LEFT, true, false)),
-            eat(Some(Command::Move(-1)))
+            eat(Some(Command::Back))
         );
         assert_eq!(
             s.feed(down(KEY_UP, true, false)),
@@ -248,7 +254,7 @@ mod tests {
         );
         assert_eq!(
             s.feed(down(KEY_RIGHT, true, false)),
-            eat(Some(Command::Move(1)))
+            eat(Some(Command::Drill))
         );
         assert_eq!(
             s.feed(down(KEY_DOWN, true, false)),
@@ -360,7 +366,7 @@ mod tests {
         let mut s = Switch::default();
         assert_eq!(s.feed(down(KEY_RIGHT, true, false)), PASS);
         s.feed(down(KEY_TAB, true, false));
-        assert_eq!(s.feed(again(KEY_RIGHT)), eat(Some(Command::Move(1))));
+        assert_eq!(s.feed(again(KEY_RIGHT)), eat(Some(Command::Drill)));
         assert_eq!(s.feed(Input::Up { key: KEY_RIGHT }), PASS);
     }
 

@@ -289,7 +289,13 @@ pub fn array_items(arr: CFTypeRef) -> Vec<CFTypeRef> {
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    /// `handler` is a function pointer or `SIG_IGN`.
+    pub fn signal(sig: c_int, handler: usize) -> usize;
 }
+
+pub const SIGINT: c_int = 2;
+pub const SIGTERM: c_int = 15;
+pub const SIG_IGN: usize = 1;
 
 type MainConnectionId = unsafe extern "C" fn() -> c_int;
 type CopySpacesForWindows = unsafe extern "C" fn(c_int, c_int, CFTypeRef) -> CFTypeRef;

@@ -2,6 +2,7 @@
 //! showing it never takes the focus from the window you are in.
 
 use crate::mru;
+use crate::tabs::Tab;
 use crate::windows::Window;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -23,6 +24,38 @@ const MAX_ROWS: usize = 24;
 /// Above the menu bar and the Dock, like the system switcher.
 const LEVEL: isize = 101;
 
+/// Something the panel lists: a window or a tab.
+pub trait Entry {
+    /// The app whose icon the row shows.
+    fn pid(&self) -> i32;
+    /// The row's text; `names` maps pids to app names.
+    fn label<'a>(&'a self, names: &'a HashMap<i32, String>) -> &'a str;
+}
+
+impl Entry for Window {
+    fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    fn label<'a>(&'a self, names: &'a HashMap<i32, String>) -> &'a str {
+        if self.title.is_empty() {
+            names.get(&self.pid).map(String::as_str).unwrap_or("")
+        } else {
+            &self.title
+        }
+    }
+}
+
+impl Entry for Tab {
+    fn pid(&self) -> i32 {
+        self.pid
+    }
+
+    fn label<'a>(&'a self, _: &'a HashMap<i32, String>) -> &'a str {
+        &self.title
+    }
+}
+
 struct Row {
     bg: Retained<NSBox>,
     icon: Retained<NSImageView>,
@@ -34,6 +67,8 @@ pub struct Panel {
     panel: Retained<NSPanel>,
     root: Retained<NSVisualEffectView>,
     rows: Vec<Row>,
+    /// A line of text under the rows, such as why a window's tabs cannot be shown.
+    note: Retained<NSTextField>,
     icons: HashMap<i32, Retained<NSImage>>,
     /// Index of the first item shown, when there are more than fit.
     first: usize,
@@ -81,11 +116,18 @@ impl Panel {
         panel.setContentView(Some(&root));
 
         let rows = (0..MAX_ROWS).map(|_| Row::new(mtm, &root)).collect();
+        let note = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        note.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        note.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        note.setHidden(true);
+        root.addSubview(&note);
         Panel {
             mtm,
             panel,
             root,
             rows,
+            note,
             icons: HashMap::new(),
             first: 0,
             shown: 0,
@@ -93,44 +135,67 @@ impl Panel {
         }
     }
 
-    /// Fills the panel with `items`, `sel` highlighted, and shows it on the active screen.
-    pub fn show(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
+    /// Fills the panel with `items`, `sel` highlighted and `note` under them, and shows it
+    /// on the active screen.
+    pub fn show<E: Entry>(
+        &mut self,
+        items: &[E],
+        names: &HashMap<i32, String>,
+        sel: usize,
+        note: Option<&str>,
+    ) {
         let Some(screen) = screen_under_mouse(self.mtm) else {
             return;
         };
         let area = screen.visibleFrame();
+        let lines = usize::from(note.is_some());
         let fit = (((area.size.height * 0.8) - 2.0 * PAD) / ROW_H)
             .floor()
-            .max(1.0) as usize;
+            .max(1.0 + lines as f64) as usize
+            - lines;
         let cap = fit.min(MAX_ROWS);
         self.shown = items.len().min(cap);
         self.first = mru::first_visible(sel, items.len(), cap, 0);
-        let h = self.shown as f64 * ROW_H + 2.0 * PAD;
+        let h = (self.shown + lines) as f64 * ROW_H + 2.0 * PAD;
         let x = area.origin.x + (area.size.width - WIDTH) / 2.0;
         let y = area.origin.y + (area.size.height - h) / 2.0;
         self.panel.setFrame_display(rect(x, y, WIDTH, h), false);
         self.root.setFrame(rect(0.0, 0.0, WIDTH, h));
-        self.fill(items, names, sel);
+        self.fill(items, names, sel, h);
+        match note {
+            Some(text) => {
+                self.note.setStringValue(&NSString::from_str(text));
+                self.note.setFrame(rect(
+                    PAD + 8.0,
+                    PAD + (ROW_H - 18.0) / 2.0,
+                    WIDTH - 4.0 * PAD,
+                    18.0,
+                ));
+                self.note.setHidden(false);
+            }
+            None => self.note.setHidden(true),
+        }
         self.panel.orderFrontRegardless();
         self.panel.display();
         self.visible = true;
     }
 
     /// Moves the highlight, scrolling if the selection left the visible rows.
-    pub fn select(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
+    pub fn select<E: Entry>(&mut self, items: &[E], names: &HashMap<i32, String>, sel: usize) {
         if !self.visible {
             return;
         }
         let cap = self.shown;
         self.first = mru::first_visible(sel, items.len(), cap, self.first);
-        self.fill(items, names, sel);
+        let h = self.root.frame().size.height;
+        self.fill(items, names, sel, h);
     }
 
     /// Draws the panel once, invisibly, so the first real show does not pay for loading
     /// fonts, icons and the window's backing store.
     pub fn warm(&mut self, items: &[Window], names: &HashMap<i32, String>) {
         self.panel.setAlphaValue(0.0);
-        self.show(items, names, 0);
+        self.show(items, names, 0, None);
         self.hide();
         self.panel.setAlphaValue(1.0);
     }
@@ -147,27 +212,22 @@ impl Panel {
         self.icons.remove(&pid);
     }
 
-    fn fill(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
-        let h = self.shown as f64 * ROW_H + 2.0 * PAD;
+    /// Places the rows from the top of a panel `h` high.
+    fn fill<E: Entry>(&mut self, items: &[E], names: &HashMap<i32, String>, sel: usize, h: f64) {
         for i in 0..self.rows.len() {
             let row = &self.rows[i];
-            let Some(w) = items.get(self.first + i).filter(|_| i < self.shown) else {
+            let Some(item) = items.get(self.first + i).filter(|_| i < self.shown) else {
                 row.bg.setHidden(true);
                 continue;
             };
             let icon = self
                 .icons
-                .entry(w.pid)
-                .or_insert_with(|| app_icon(w.pid))
+                .entry(item.pid())
+                .or_insert_with(|| app_icon(item.pid()))
                 .clone();
-            let title = if w.title.is_empty() {
-                names.get(&w.pid).map(String::as_str).unwrap_or("")
-            } else {
-                &w.title
-            };
             // Rows run top to bottom; AppKit's y axis runs up.
             let y = h - PAD - (i as f64 + 1.0) * ROW_H;
-            row.place(y, &icon, title, self.first + i == sel);
+            row.place(y, &icon, item.label(names), self.first + i == sel);
         }
     }
 }

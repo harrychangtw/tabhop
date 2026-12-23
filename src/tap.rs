@@ -56,6 +56,7 @@ extern "C" fn on_event(_: *mut c_void, ty: u32, event: CGEventRef, _: *mut c_voi
     if ty == kCGEventTapDisabledByTimeout || ty == kCGEventTapDisabledByUserInput {
         if !unsafe { AXIsProcessTrusted() } {
             // The grant is gone: leave, so the tap goes with the process.
+            crate::tabs::release();
             std::process::exit(0);
         }
         let tap = TAP.load(Ordering::SeqCst);

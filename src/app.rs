@@ -7,22 +7,28 @@ use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
 use crate::panel::Panel;
+use crate::tabs::{self, FullTree, Tab};
 use crate::tap;
 use crate::windows::{self, Window};
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchTime};
+use dispatch2::{
+    _dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchQueueGlobalPriority,
+    DispatchRetained, DispatchSource, DispatchTime, GlobalQueueIdentifier,
+};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSVariableStatusItemLength,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification, NSImage,
+    NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSOperationQueue, NSString,
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSOperationQueue, NSString,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -41,9 +47,37 @@ struct State {
     minimized_now: HashSet<u32>,
     /// Counts openings, so a late Show for an earlier one is ignored.
     generation: u64,
+    /// The selected window's tabs, listed in place of the windows.
+    tabs: Option<TabView>,
+    /// The tab read in flight: its number and when its key was pressed.
+    reading: Option<(u64, Instant)>,
+    /// Counts tab reads, so a late result for a dropped one is ignored.
+    reads: u64,
+    /// A line under the window list, such as why a window's tabs cannot be shown.
+    note: Option<&'static str>,
     trace: Option<Trace>,
     _workspace: Workspace,
 }
+
+/// A Zen window's tabs, with the tree kept on so they can be pressed.
+struct TabView {
+    win: Window,
+    tabs: Vec<Tab>,
+    sel: usize,
+    tree: FullTree,
+}
+
+/// What a tab read on the worker thread hands back.
+struct TabRead {
+    tree: FullTree,
+    tabs: Vec<Tab>,
+    built: bool,
+    walks: usize,
+    took: Duration,
+}
+
+const COMPACT_NOTE: &str = "Zen's tabs are hidden in compact mode";
+const UNREAD_NOTE: &str = "Zen's tabs could not be read";
 
 /// Latency trace, printed to stderr when `FLIT_TRACE` is set.
 struct Trace {
@@ -55,6 +89,8 @@ struct Trace {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static KEEP: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
+        const { RefCell::new(Vec::new()) };
+    static SIGNALS: RefCell<Vec<DispatchRetained<DispatchSource>>> =
         const { RefCell::new(Vec::new()) };
 }
 
@@ -72,6 +108,7 @@ pub fn run() {
         ax::prompt_for_trust();
     }
     watch_trust();
+    release_tabs_on_exit();
     ensure_started();
     app.run();
 }
@@ -92,6 +129,8 @@ fn ensure_started() {
             // The grant was taken back. Quitting removes the tap with the process, so the
             // system switcher takes over cleanly; Flit starts again when relaunched.
             eprintln!("flit: permission revoked, quitting");
+            // macOS may refuse this without the grant; it is tried anyway.
+            tabs::release();
             std::process::exit(0);
         }
         return;
@@ -127,6 +166,45 @@ fn watch_trust() {
     KEEP.with_borrow_mut(|k| k.push(token));
 }
 
+/// Switches off any browser tree Flit switched on when it quits from the menu, or on
+/// SIGINT or SIGTERM: those exits skip destructors.
+fn release_tabs_on_exit() {
+    let block = RcBlock::new(|_: NonNull<NSNotification>| tabs::release());
+    let token = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationWillTerminateNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    KEEP.with_borrow_mut(|k| k.push(token));
+    // Off the main thread, so a busy main thread cannot delay it.
+    let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::Priority(
+        DispatchQueueGlobalPriority::High,
+    ));
+    for sig in [crate::ffi::SIGINT, crate::ffi::SIGTERM] {
+        // A dispatch source sees the signal only once its default action is off.
+        unsafe { crate::ffi::signal(sig, crate::ffi::SIG_IGN) };
+        let source = unsafe {
+            DispatchSource::new(
+                &raw const _dispatch_source_type_signal as *mut _,
+                sig as usize,
+                0,
+                Some(&queue),
+            )
+        };
+        source.set_event_handler_f(on_signal);
+        source.activate();
+        SIGNALS.with_borrow_mut(|k| k.push(source));
+    }
+}
+
+extern "C" fn on_signal(_: *mut c_void) {
+    tabs::release();
+    std::process::exit(0);
+}
+
 fn start(mtm: MainThreadMarker) {
     let workspace = observe::start(on_event);
     let mut model = Model::load();
@@ -141,6 +219,10 @@ fn start(mtm: MainThreadMarker) {
         open: false,
         minimized_now: HashSet::new(),
         generation: 0,
+        tabs: None,
+        reading: None,
+        reads: 0,
+        note: None,
         trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
             started: Instant::now(),
             pressed: None,
@@ -201,14 +283,15 @@ fn handle(c: Command, at: Instant) {
         }
         match c {
             Command::Open { back } => st.open(back, at),
-            Command::Move(d) => {
-                st.sel = mru::step(st.sel, d, st.items.len());
-                st.panel.select(&st.items, &st.names, st.sel);
-            }
+            Command::Move(d) => st.step(d),
+            Command::Drill => st.drill(at),
+            Command::Back => st.back(),
             Command::Commit => st.commit(),
             Command::Cancel => st.close(),
-            Command::Minimize => st.minimize(),
-            Command::Quit => st.quit(),
+            // M and Q act on windows only, never on Zen from its tab list.
+            Command::Minimize if st.tabs.is_none() => st.minimize(),
+            Command::Quit if st.tabs.is_none() => st.quit(),
+            Command::Minimize | Command::Quit => {}
         }
     });
 }
@@ -240,7 +323,7 @@ impl State {
             return;
         }
         let t = Instant::now();
-        self.panel.show(&self.items, &self.names, self.sel);
+        self.draw();
         if let Some(tr) = &self.trace
             && let Some(p) = tr.pressed
         {
@@ -258,7 +341,118 @@ impl State {
         }
     }
 
+    /// Shows the panel with what it lists now: a window's tabs, or the windows.
+    fn draw(&mut self) {
+        match &self.tabs {
+            Some(v) => self.panel.show(&v.tabs, &self.names, v.sel, None),
+            None => self
+                .panel
+                .show(&self.items, &self.names, self.sel, self.note),
+        }
+    }
+
+    fn step(&mut self, d: i32) {
+        if let Some(v) = self.tabs.as_mut() {
+            v.sel = mru::step(v.sel, d, v.tabs.len());
+            self.panel.select(&v.tabs, &self.names, v.sel);
+            return;
+        }
+        // A read for the window left behind no longer applies.
+        self.reading = None;
+        self.sel = mru::step(self.sel, d, self.items.len());
+        if self.note.take().is_some() && self.panel.visible {
+            self.draw();
+        } else {
+            self.panel.select(&self.items, &self.names, self.sel);
+        }
+    }
+
+    /// Right arrow: reads a Zen window's tabs off the main thread; moves on otherwise.
+    fn drill(&mut self, at: Instant) {
+        if self.tabs.is_some() || self.reading.is_some() {
+            return;
+        }
+        let Some(w) = self.items.get(self.sel).filter(|w| tabs::is_zen(w.pid)) else {
+            self.step(1);
+            return;
+        };
+        self.reads += 1;
+        let n = self.reads;
+        self.reading = Some((n, at));
+        let w = w.clone();
+        let spawned = std::thread::Builder::new()
+            .name("flit-tabs".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let (tree, read) = tabs::open(w.pid, &w.el);
+                let out = TabRead {
+                    tabs: tabs::list(w.pid, read.found.tabs),
+                    built: read.built,
+                    walks: read.walks,
+                    took: t.elapsed(),
+                    tree,
+                };
+                DispatchQueue::main().exec_async(move || {
+                    STATE.with_borrow_mut(|s| {
+                        if let Some(st) = s.as_mut() {
+                            st.tabs_read(n, w, out);
+                        }
+                    })
+                });
+            });
+        if spawned.is_err() {
+            self.reading = None;
+        }
+    }
+
+    /// Shows the tabs read for window `w`, or says why there are none.
+    fn tabs_read(&mut self, n: u64, w: Window, out: TabRead) {
+        let Some((_, pressed)) = self.reading.filter(|&(r, _)| r == n && self.open) else {
+            return;
+        };
+        self.reading = None;
+        let t = Instant::now();
+        let rows = out.tabs.len();
+        if out.tabs.is_empty() {
+            self.note = Some(if out.built { COMPACT_NOTE } else { UNREAD_NOTE });
+        } else {
+            self.tabs = Some(TabView {
+                sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
+                win: w,
+                tabs: out.tabs,
+                tree: out.tree,
+            });
+        }
+        self.draw();
+        if let Some(tr) = &self.trace {
+            eprintln!(
+                "tabs t={:.3} rows={rows} built={} walks={} read_ms={:.2} drawn_ms={:.2} drawn_after_press_ms={:.2}",
+                tr.started.elapsed().as_secs_f64(),
+                out.built,
+                out.walks,
+                ms(out.took),
+                ms(t.elapsed()),
+                ms(pressed.elapsed()),
+            );
+        }
+    }
+
+    /// Left arrow: back from a tab list to the windows; moves back otherwise.
+    fn back(&mut self) {
+        if self.tabs.take().is_some() {
+            self.draw();
+        } else {
+            self.step(-1);
+        }
+    }
+
     fn commit(&mut self) {
+        if let Some(v) = self.tabs.take() {
+            self.model.touch(v.win.wid);
+            self.close();
+            show_tab(v);
+            return;
+        }
         // A window just minimised with M stays minimised.
         if let Some(w) = self.items.get(self.sel)
             && !self.minimized_now.contains(&w.wid)
@@ -297,16 +491,41 @@ impl State {
         }
         self.sel = self.sel.min(self.items.len() - 1);
         if self.panel.visible {
-            self.panel.show(&self.items, &self.names, self.sel);
+            self.draw();
         }
     }
 
     fn close(&mut self) {
         self.open = false;
+        self.tabs = None;
+        self.reading = None;
+        self.note = None;
         self.minimized_now.clear();
         self.panel.hide();
         self.items.clear();
     }
+}
+
+/// Shows the chosen tab off the main thread (the browser may take a moment to report it
+/// shown), switches the tree off, then brings the window forward.
+fn show_tab(v: TabView) {
+    let TabView {
+        win,
+        tabs,
+        sel,
+        tree,
+        ..
+    } = v;
+    let _ = std::thread::Builder::new()
+        .name("flit-tabs".into())
+        .spawn(move || {
+            if let Some(tab) = tabs.get(sel) {
+                tabs::press(&tab.el);
+            }
+            drop(tabs);
+            drop(tree);
+            DispatchQueue::main().exec_async(move || windows::focus(&win));
+        });
 }
 
 fn status_item(mtm: MainThreadMarker) -> Retained<NSStatusItem> {

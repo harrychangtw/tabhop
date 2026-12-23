@@ -98,9 +98,9 @@ fn focus(wid: u32) {
 fn list_tabs(wid: u32, titles: bool) {
     let w = window_or_exit(wid);
     let t = std::time::Instant::now();
-    let tree = tabs::FullTree::on(w.pid);
-    let (found, tries) = tabs::read(&w.el, wait_for(&tree));
+    let (tree, read) = tabs::open(w.pid, &w.el);
     let walked = t.elapsed();
+    let found = read.found;
     for (i, tab) in found.tabs.iter().enumerate() {
         let title = tabs::title(tab);
         println!(
@@ -119,14 +119,17 @@ fn list_tabs(wid: u32, titles: bool) {
         found.tabs.len(),
         walked.as_secs_f64() * 1e3,
         found.visited,
-        tries,
+        read.walks,
         if tree.switched_on() {
-            "walks after switching the tree on"
+            "walks, the first before switching the tree on"
         } else {
             "walks, tree already on"
         },
         t.elapsed().as_secs_f64() * 1e3
     );
+    if found.tabs.is_empty() && read.built {
+        println!("the tree is built but shows no tabs: the sidebar is hidden (compact mode)");
+    }
 }
 
 /// `s` with control characters escaped, so a page's title cannot drive the terminal.
@@ -142,21 +145,12 @@ fn printable(s: &str) -> String {
         .collect()
 }
 
-/// How long to wait for tabs: only a tree just switched on may still be building.
-fn wait_for(tree: &tabs::FullTree) -> std::time::Duration {
-    if tree.switched_on() {
-        tabs::BUILD_WAIT
-    } else {
-        std::time::Duration::ZERO
-    }
-}
-
 /// Shows tab `n` (1-based, as `tabs` numbers them) of window `wid` and brings it forward.
 fn switch_tab(wid: u32, n: usize) {
     let w = window_or_exit(wid);
     let pressed = {
-        let tree = tabs::FullTree::on(w.pid);
-        match tabs::nth(tabs::read(&w.el, wait_for(&tree)).0.tabs, n) {
+        let (_tree, read) = tabs::open(w.pid, &w.el);
+        match tabs::nth(read.found.tabs, n) {
             Some(tab) if tabs::press(&tab) => Ok(()),
             Some(_) => Err(format!("the browser did not show tab {n}")),
             None => Err(format!("window {wid} has no tab {n}")),
