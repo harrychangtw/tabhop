@@ -65,4 +65,4 @@ they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
 
 The remote-token sweep that reaches windows on other Spaces and the SkyLight focus records follow
 ztab (MIT, Dmitry Tsigelnik) and flick (MIT, George Nijo), which in turn follow AltTab's approach.
-No AltTab code is used.
+No AltTab code is used. Their notices are in `THIRD_PARTY.md`.
