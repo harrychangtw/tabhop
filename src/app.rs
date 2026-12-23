@@ -63,6 +63,29 @@ struct Trace {
     thumb_first: Option<Instant>,
     thumb_last: Option<Instant>,
     thumb_images: usize,
+    /// One record per opening, for `flit bench`.
+    opens: Vec<OpenTimes>,
+}
+
+/// When one opening's panel and thumbnails were ready, in ms after the press.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpenTimes {
+    /// Panel drawn, not counting the hold before it shows (as 001 measured).
+    pub ready: Option<f64>,
+    /// Panel on screen, the hold included.
+    pub shown: Option<f64>,
+    /// Last thumbnail handed to its tile.
+    pub arrived: Option<f64>,
+    pub images: usize,
+    pub footprint_mb: f64,
+}
+
+impl OpenTimes {
+    /// When the last thumbnail could first be seen: on arrival, or with the panel if it
+    /// came before the panel showed. `None` unless both happened.
+    pub fn last_visible(&self) -> Option<f64> {
+        Some(self.shown?.max(self.arrived?))
+    }
 }
 
 thread_local! {
@@ -94,6 +117,56 @@ pub fn run() {
     app.run();
 }
 
+/// Gap between bench openings, and how long each stays open.
+const BENCH_EVERY: Duration = Duration::from_millis(800);
+const BENCH_OPEN: Duration = Duration::from_millis(500);
+
+/// Opens the panel `n` times, invisibly and without the keyboard tap, as Cmd+Tab held for
+/// half a second would, then prints the median and worst times and exits. Thumbnails
+/// follow `FLIT_THUMBS`, as when running.
+pub fn bench(n: usize) {
+    let mtm = MainThreadMarker::new().expect("Flit must start on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    start(mtm, true);
+    STATE.with_borrow_mut(|s| {
+        if let Some(st) = s.as_mut() {
+            st.panel.set_invisible();
+        }
+    });
+    for i in 0..n {
+        let at = BENCH_EVERY * (i as u32 + 1);
+        after(at, || handle(Command::Open { back: false }, Instant::now()));
+        after(at + BENCH_OPEN, || handle(Command::Cancel, Instant::now()));
+    }
+    after(BENCH_EVERY * (n as u32 + 2), || {
+        STATE.with_borrow(|s| {
+            if let Some(tr) = s.as_ref().and_then(|st| st.trace.as_ref()) {
+                println!("{}", bench_summary(&tr.opens));
+            }
+        });
+        std::process::exit(0);
+    });
+    app.run();
+}
+
+/// One line: openings, panel-ready and last-thumbnail median and worst, peak footprint.
+pub fn bench_summary(opens: &[OpenTimes]) -> String {
+    let col =
+        |f: fn(&OpenTimes) -> Option<f64>| -> Vec<f64> { opens.iter().filter_map(f).collect() };
+    let (ready, seen) = (col(|o| o.ready), col(OpenTimes::last_visible));
+    let (rm, rw) = thumbs::median_max(&ready);
+    let (sm, sw) = thumbs::median_max(&seen);
+    let images: usize = opens.iter().map(|o| o.images).sum();
+    let peak = opens.iter().map(|o| o.footprint_mb).fold(0.0, f64::max);
+    format!(
+        "bench opens={} shown={} ready_median_ms={rm:.2} ready_worst_ms={rw:.2} with_thumbs={} last_thumb_visible_median_ms={sm:.2} last_thumb_visible_worst_ms={sw:.2} images={images} peak_footprint_mb={peak:.1}",
+        opens.len(),
+        ready.len(),
+        seen.len(),
+    )
+}
+
 /// Runs `f` on the main thread after `delay`, once.
 fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
     let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::NOW);
@@ -117,7 +190,7 @@ fn ensure_started() {
     // Set again now: before the grant applied this may have failed.
     ax::set_global_timeout();
     if STATE.with_borrow(|s| s.is_none()) {
-        start(mtm);
+        start(mtm, std::env::var_os("FLIT_TRACE").is_some());
     }
     if !tap::running() && !tap::start(on_command) {
         eprintln!("flit: macOS refused the keyboard tap; retrying when the grant changes");
@@ -145,7 +218,7 @@ fn watch_trust() {
     KEEP.with_borrow_mut(|k| k.push(token));
 }
 
-fn start(mtm: MainThreadMarker) {
+fn start(mtm: MainThreadMarker, trace: bool) {
     let workspace = observe::start(on_event);
     let mut model = Model::load();
     let thumbs = std::env::var("FLIT_THUMBS")
@@ -165,7 +238,7 @@ fn start(mtm: MainThreadMarker) {
         generation: 0,
         thumbs,
         capturing: None,
-        trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
+        trace: trace.then(|| Trace {
             started: Instant::now(),
             pressed: None,
             listed_ms: 0.0,
@@ -174,6 +247,7 @@ fn start(mtm: MainThreadMarker) {
             thumb_first: None,
             thumb_last: None,
             thumb_images: 0,
+            opens: Vec::new(),
         }),
         _workspace: workspace,
     };
@@ -274,6 +348,7 @@ impl State {
             tr.thumb_first = None;
             tr.thumb_last = None;
             tr.thumb_images = 0;
+            tr.opens.push(OpenTimes::default());
         }
         let g = self.generation;
         if let Some(backend) = self.thumbs {
@@ -297,11 +372,15 @@ impl State {
         if let Some(tr) = self.trace.as_mut() {
             tr.shown = Some(Instant::now());
         }
-        if let Some(tr) = &self.trace
+        if let Some(tr) = self.trace.as_mut()
             && let Some(p) = tr.pressed
         {
             let drawn = ms(t.elapsed());
             let waited = ms(t.duration_since(p)) - ms(SHOW_DELAY);
+            if let Some(o) = tr.opens.last_mut() {
+                o.ready = Some(waited + drawn);
+                o.shown = Some(ms(p.elapsed()));
+            }
             eprintln!(
                 "trace t={:.3} rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2} footprint_mb={:.1}",
                 tr.started.elapsed().as_secs_f64(),
@@ -357,18 +436,20 @@ impl State {
             return;
         }
         if let (Some(p), Some(first), Some(last)) = (tr.pressed, tr.thumb_first, tr.thumb_last) {
-            // A thumbnail that came before the panel showed is drawn with it.
-            let seen = tr.shown.map_or(last, |s| s.max(last));
+            let footprint = footprint_mb();
+            if let Some(o) = tr.opens.last_mut() {
+                o.arrived = Some(ms(last.duration_since(p)));
+                o.images = tr.thumb_images;
+                o.footprint_mb = footprint;
+            }
             eprintln!(
-                "thumbs t={:.3} rows={} images={} first_arrived_ms={:.2} last_arrived_ms={:.2} last_visible_after_press_ms={:.2} shown={} footprint_mb={:.1}",
+                "thumbs t={:.3} rows={} images={} first_arrived_ms={:.2} last_arrived_ms={:.2} panel_shown_yet={} footprint_mb={footprint:.1}",
                 tr.started.elapsed().as_secs_f64(),
                 self.items.len(),
                 tr.thumb_images,
                 ms(first.duration_since(p)),
                 ms(last.duration_since(p)),
-                ms(seen.duration_since(p)),
                 tr.shown.is_some() as u8,
-                footprint_mb(),
             );
         }
     }
@@ -451,4 +532,62 @@ fn status_item(mtm: MainThreadMarker) -> Retained<NSStatusItem> {
     menu.addItem(&quit);
     item.setMenu(Some(&menu));
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_visible_waits_for_the_panel() {
+        let early = OpenTimes {
+            shown: Some(105.0),
+            arrived: Some(60.0),
+            ..OpenTimes::default()
+        };
+        assert_eq!(early.last_visible(), Some(105.0));
+        let late = OpenTimes {
+            shown: Some(105.0),
+            arrived: Some(130.0),
+            ..OpenTimes::default()
+        };
+        assert_eq!(late.last_visible(), Some(130.0));
+        let never_shown = OpenTimes {
+            arrived: Some(60.0),
+            ..OpenTimes::default()
+        };
+        assert_eq!(never_shown.last_visible(), None);
+    }
+
+    #[test]
+    fn summary_counts_and_medians() {
+        let o = |r: f64, s: f64, a: Option<f64>, f: f64| OpenTimes {
+            ready: Some(r),
+            shown: Some(s),
+            arrived: a,
+            images: a.map_or(0, |_| 5),
+            footprint_mb: f,
+        };
+        let line = bench_summary(&[
+            o(4.0, 104.0, Some(80.0), 20.0),
+            o(6.0, 106.0, Some(120.0), 25.0),
+            o(9.0, 109.0, None, 0.0),
+            OpenTimes::default(),
+        ]);
+        assert!(line.contains("opens=4 shown=3 "), "{line}");
+        assert!(
+            line.contains("ready_median_ms=6.00 ready_worst_ms=9.00"),
+            "{line}"
+        );
+        assert!(line.contains("with_thumbs=2 "), "{line}");
+        assert!(
+            line.contains("last_thumb_visible_median_ms=112.00"),
+            "{line}"
+        );
+        assert!(
+            line.contains("last_thumb_visible_worst_ms=120.00"),
+            "{line}"
+        );
+        assert!(line.contains("images=10 peak_footprint_mb=25.0"), "{line}");
+    }
 }

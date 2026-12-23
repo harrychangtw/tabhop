@@ -220,6 +220,12 @@ impl Panel {
         self.panel.setAlphaValue(1.0);
     }
 
+    /// Draws as usual but is never seen and lets clicks through, for `flit bench`.
+    pub fn set_invisible(&self) {
+        self.panel.setAlphaValue(0.0);
+        self.panel.setIgnoresMouseEvents(true);
+    }
+
     pub fn hide(&mut self) {
         if self.visible {
             self.panel.orderOut(None);

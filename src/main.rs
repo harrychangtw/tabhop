@@ -15,7 +15,7 @@ mod windows;
 
 use std::collections::HashMap;
 
-const USAGE: &str = "usage: flit [list [--titles] | focus WID | thumbs]";
+const USAGE: &str = "usage: flit [list [--titles] | focus WID | thumbs | bench [N]]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,6 +35,8 @@ fn main() {
         ["list", "--titles"] => list(true),
         ["focus", wid] => focus(wid.parse().unwrap_or(0)),
         ["thumbs"] => thumbs(),
+        ["bench"] => app::bench(10),
+        ["bench", n] => app::bench(n.parse().unwrap_or(10)),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(64);

@@ -70,12 +70,15 @@ Security > Screen & System Audio Recording).
 
 ```sh
 open -n -W --stdout /dev/stdout target/Flit.app --args thumbs   # time each capture call once
-FLIT_THUMBS=sl FLIT_TRACE=1 target/Flit.app/Contents/MacOS/flit # panel with thumbnails
+open -n --env FLIT_THUMBS=sl target/Flit.app                     # panel with thumbnails
 ```
 
 `flit thumbs` captures every listed window once with each call still on this macOS
 (`sck` ScreenCaptureKit, `cg` the deprecated CoreGraphics call, `sl` SkyLight's private
 call), in series and in parallel, and prints the timings. It never saves an image.
+`flit bench [N]` opens the panel N times (10 by default) invisibly, without the keyboard hook,
+and prints the median and worst panel-ready and last-thumbnail times; run it through the app
+bundle like `thumbs`, with `--env FLIT_THUMBS=sl` for thumbnails.
 `FLIT_THUMBS=sck|cg|sl` captures every listed window when the switcher opens and fills each
 row's thumbnail as it arrives. Nothing is captured while the panel is closed, and the images
 are dropped when it closes.
