@@ -179,18 +179,11 @@ impl Panel {
 
     /// Fills the panel with `items`, `sel` highlighted, and shows it on the active screen.
     pub fn show(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
-        let Some(screen) = screen_under_mouse(self.mtm) else {
+        let Some(area) = self.fit(items.len()) else {
             return;
         };
-        let area = screen.visibleFrame();
-        self.grid = Grid::fit(
-            items.len(),
-            self.tile,
-            (area.size.width, area.size.height),
-            self.wrap,
-        );
         self.shown = items.len().min(self.grid.cap);
-        self.first = mru::first_visible(sel, items.len(), self.grid.cap, 0);
+        self.first = mru::first_visible_in_rows(sel, items.len(), self.grid.cap, 0, self.grid.cols);
         let (w, h) = self.grid.size(self.tile);
         let x = area.origin.x + (area.size.width - w) / 2.0;
         let y = area.origin.y + (area.size.height - h) / 2.0;
@@ -207,7 +200,8 @@ impl Panel {
         if !self.visible {
             return;
         }
-        self.first = mru::first_visible(sel, items.len(), self.grid.cap, self.first);
+        self.first =
+            mru::first_visible_in_rows(sel, items.len(), self.grid.cap, self.first, self.grid.cols);
         self.fill(items, names, sel);
     }
 
@@ -257,7 +251,16 @@ impl Panel {
         self.row_wids.clear();
     }
 
-    /// Columns of the grid now shown; 1 for the list.
+    /// Lays the grid out for `n` windows on the screen under the mouse, and returns that
+    /// screen's visible area. Called at the press too, so Up and Down before the panel
+    /// shows move by the columns it will have.
+    pub fn fit(&mut self, n: usize) -> Option<NSRect> {
+        let area = screen_under_mouse(self.mtm)?.visibleFrame();
+        self.grid = Grid::fit(n, self.tile, (area.size.width, area.size.height), self.wrap);
+        Some(area)
+    }
+
+    /// Columns of the grid laid out last; 1 for the list.
     pub fn columns(&self) -> usize {
         self.grid.cols
     }

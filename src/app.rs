@@ -335,6 +335,7 @@ impl State {
         self.items = self.model.switch_list();
         self.names = self.model.app_names();
         self.sel = mru::first_selection(self.items.len(), back);
+        self.panel.fit(self.items.len());
         self.open = true;
         self.generation += 1;
         if let Some(tr) = self.trace.as_mut() {

@@ -127,6 +127,20 @@ pub fn first_visible(sel: usize, len: usize, cap: usize, prev: usize) -> usize {
     start.min(len - cap)
 }
 
+/// `first_visible` for a grid `cols` wide, scrolling a whole row at a time, so the rows on
+/// screen are the rows `step_row` counts. With one column it is `first_visible`.
+pub fn first_visible_in_rows(
+    sel: usize,
+    len: usize,
+    cap: usize,
+    prev: usize,
+    cols: usize,
+) -> usize {
+    let cols = cols.max(1);
+    let rows = len.div_ceil(cols);
+    first_visible(sel / cols, rows, cap / cols, prev / cols) * cols
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +220,28 @@ mod tests {
         assert_eq!(step(1, 7, 3), 2);
         assert_eq!(step(0, -4, 3), 2);
         assert_eq!(step(5, 1, 0), 0);
+    }
+
+    #[test]
+    fn rows_scroll_whole_rows() {
+        // 20 windows, 6 wide, 3 rows on screen: first stays a multiple of 6.
+        assert_eq!(first_visible_in_rows(17, 20, 18, 0, 6), 0);
+        assert_eq!(first_visible_in_rows(18, 20, 18, 0, 6), 6);
+        assert_eq!(first_visible_in_rows(19, 20, 18, 6, 6), 6);
+        assert_eq!(first_visible_in_rows(5, 20, 18, 6, 6), 0);
+        assert_eq!(first_visible_in_rows(14, 20, 18, 6, 6), 6);
+        // From the bottom-left of that view, Down reaches the last, partial row.
+        assert_eq!(step_row(14, 1, 6, 20), 19);
+        assert_eq!(first_visible_in_rows(19, 20, 18, 6, 6), 6);
+        // Fits on screen: never scrolls.
+        assert_eq!(first_visible_in_rows(10, 11, 18, 0, 6), 0);
+        // One column is the list.
+        for (sel, prev) in [(4, 0), (9, 1), (0, 6), (8, 9)] {
+            assert_eq!(
+                first_visible_in_rows(sel, 10, 4, prev, 1),
+                first_visible(sel, 10, 4, prev)
+            );
+        }
     }
 
     #[test]
