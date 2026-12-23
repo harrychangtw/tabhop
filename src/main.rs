@@ -9,12 +9,13 @@ mod mru;
 mod observe;
 mod panel;
 mod server;
+mod swipe;
 mod tap;
 mod windows;
 
 use std::collections::HashMap;
 
-const USAGE: &str = "usage: flit [list [--titles] | focus WID]";
+const USAGE: &str = "usage: flit [list [--titles] | focus WID [--plain] | space-jump N]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,7 +33,9 @@ fn main() {
     match args.as_slice() {
         ["list"] => list(false),
         ["list", "--titles"] => list(true),
-        ["focus", wid] => focus(wid.parse().unwrap_or(0)),
+        ["focus", wid] => focus(wid.parse().unwrap_or(0), true),
+        ["focus", wid, "--plain"] => focus(wid.parse().unwrap_or(0), false),
+        ["space-jump", n] => space_jump(n.parse().unwrap_or(0)),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(64);
@@ -83,18 +86,94 @@ fn list(titles: bool) {
     );
 }
 
-/// Brings window `wid` forward, wherever it is.
-fn focus(wid: u32) {
+/// Brings window `wid` forward, wherever it is, and times the Space change if there is one.
+/// `instant` swipes to its Space first; without it macOS slides there.
+fn focus(wid: u32, instant: bool) {
     let apps = windows::regular_apps();
     let (wins, _) = windows::all_windows(&apps);
     match wins.iter().find(|w| w.wid == wid) {
         Some(w) => {
-            windows::focus(w);
-            println!("focused {wid}");
+            let took = time_space_change(|| windows::focus(w, instant));
+            println!("focused {wid}; {}", space_change(took));
         }
         None => {
             eprintln!("flit: no window {wid}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Moves to Space `n` (numbered as `list` shows) by swipes and times it.
+fn space_jump(n: usize) {
+    let Some(sp) = server::spaces().into_values().find(|s| s.number == n) else {
+        eprintln!("flit: no Space {n}");
+        std::process::exit(1);
+    };
+    let mut posted = false;
+    let took = time_space_change(|| posted = swipe::to_space(sp.id));
+    if !posted {
+        eprintln!("flit: no swipe posted (Space {n} is current, or more than one display)");
+        std::process::exit(1);
+    }
+    println!("space-jump {n}; {}", space_change(took));
+}
+
+/// Longest wait for the Space change notification.
+const SPACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Runs `f`, then the run loop until macOS posts that the active Space changed or
+/// `SPACE_TIMEOUT` passes. The time from the start of `f` to the notification, if it came.
+fn time_space_change(f: impl FnOnce()) -> Option<std::time::Duration> {
+    use objc2_app_kit::{
+        NSApplication, NSEventMask, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    };
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSNotification, NSOperationQueue};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let seen: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
+    let s = seen.clone();
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+        if s.get().is_none() {
+            s.set(Some(std::time::Instant::now()));
+        }
+    });
+    // Workspace notifications arrive as window-server events, so they need an NSApplication
+    // whose events are pumped.
+    let mtm = objc2::MainThreadMarker::new().expect("main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.finishLaunching();
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceActiveSpaceDidChangeNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    let t = std::time::Instant::now();
+    f();
+    while seen.get().is_none() && t.elapsed() < SPACE_TIMEOUT {
+        let until = NSDate::dateWithTimeIntervalSinceNow(0.05);
+        let ev = unsafe {
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&until),
+                NSDefaultRunLoopMode,
+                true,
+            )
+        };
+        if let Some(ev) = ev {
+            app.sendEvent(&ev);
+        }
+    }
+    unsafe { center.removeObserver((*token).as_ref()) };
+    seen.get().map(|at| at - t)
+}
+
+fn space_change(took: Option<std::time::Duration>) -> String {
+    match took {
+        Some(d) => format!("space changed after {:.1} ms", d.as_secs_f64() * 1e3),
+        None => format!("no space change within {} s", SPACE_TIMEOUT.as_secs()),
     }
 }

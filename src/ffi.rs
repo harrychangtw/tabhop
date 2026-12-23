@@ -97,6 +97,13 @@ unsafe extern "C" {
     pub fn CGEventGetFlags(event: CGEventRef) -> u64;
     pub fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     pub fn CGEventGetTimestamp(event: CGEventRef) -> u64;
+    pub fn CGEventCreate(source: CFTypeRef) -> CGEventRef;
+    pub fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+    pub fn CGEventSetDoubleValueField(event: CGEventRef, field: u32, value: f64);
+    pub fn CGEventGetDoubleValueField(event: CGEventRef, field: u32) -> f64;
+    pub fn CGEventCreateData(alloc: CFTypeRef, event: CGEventRef) -> CFTypeRef;
+    pub fn CGEventCreateFromData(alloc: CFTypeRef, data: CFTypeRef) -> CGEventRef;
+    pub fn CGEventPost(tap: u32, event: CGEventRef);
     pub fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
 }
 
@@ -146,6 +153,14 @@ unsafe extern "C" {
     pub fn CFStringGetMaximumSizeForEncoding(len: isize, encoding: u32) -> isize;
     pub fn CFStringGetCString(s: CFTypeRef, buf: *mut c_char, size: isize, encoding: u32) -> bool;
     pub fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: isize) -> CFTypeRef;
+    pub fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
+    pub fn CFDataGetLength(data: CFTypeRef) -> isize;
+    pub static kCFPreferencesAnyApplication: CFTypeRef;
+    pub fn CFPreferencesGetAppBooleanValue(
+        key: CFTypeRef,
+        app: CFTypeRef,
+        valid: *mut bool,
+    ) -> bool;
     pub fn CFMachPortCreateRunLoopSource(
         alloc: CFTypeRef,
         port: CFTypeRef,
@@ -156,6 +171,11 @@ unsafe extern "C" {
     pub fn CFRunLoopAddSource(rl: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
     pub fn CFRunLoopRemoveSource(rl: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
     pub fn CFRunLoopRun();
+    pub fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: bool) -> i32;
+}
+
+unsafe extern "C" {
+    pub fn mach_absolute_time() -> u64;
 }
 
 #[repr(C)]

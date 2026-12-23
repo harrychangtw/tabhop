@@ -263,7 +263,7 @@ impl State {
         if let Some(w) = self.items.get(self.sel)
             && !self.minimized_now.contains(&w.wid)
         {
-            windows::focus(w);
+            windows::focus(w, true);
             self.model.touch(w.wid);
         }
         self.close();

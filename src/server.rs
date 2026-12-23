@@ -59,40 +59,74 @@ pub struct Space {
     pub current: bool,
 }
 
-/// Every Space on every display, keyed by id.
-pub fn spaces() -> HashMap<i64, Space> {
-    let mut out = HashMap::new();
-    let Some(sl) = skylight() else { return out };
-    let Some(displays) =
+/// One display's Spaces in Mission Control order, with the one it shows now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Display {
+    /// Space ids with whether each is a fullscreen Space.
+    pub spaces: Vec<(i64, bool)>,
+    pub current: Option<i64>,
+}
+
+impl Display {
+    pub fn ids(&self) -> Vec<i64> {
+        self.spaces.iter().map(|&(id, _)| id).collect()
+    }
+}
+
+/// Every display that has Spaces, in the window server's order.
+pub fn displays() -> Vec<Display> {
+    let Some(sl) = skylight() else {
+        return Vec::new();
+    };
+    let Some(list) =
         Cf::new(unsafe { (sl.copy_managed_display_spaces)((sl.main_connection_id)()) })
     else {
-        return out;
+        return Vec::new();
     };
-    let key = |s: &str| cfstr(s);
     let (k_spaces, k_current, k_id, k_type) = (
-        key("Spaces"),
-        key("Current Space"),
-        key("id64"),
-        key("type"),
+        cfstr("Spaces"),
+        cfstr("Current Space"),
+        cfstr("id64"),
+        cfstr("type"),
     );
-    for disp in array_items(displays.0) {
-        let current = unsafe {
+    array_items(list.0)
+        .into_iter()
+        .map(|disp| unsafe {
             let cur = CFDictionaryGetValue(disp, k_current.0);
-            (!cur.is_null()).then(|| i64_of(CFDictionaryGetValue(cur, k_id.0)))
-        }
-        .flatten();
-        for sp in array_items(unsafe { CFDictionaryGetValue(disp, k_spaces.0) }) {
-            let Some(id) = i64_of(unsafe { CFDictionaryGetValue(sp, k_id.0) }) else {
-                continue;
-            };
+            Display {
+                current: (!cur.is_null())
+                    .then(|| i64_of(CFDictionaryGetValue(cur, k_id.0)))
+                    .flatten(),
+                spaces: array_items(CFDictionaryGetValue(disp, k_spaces.0))
+                    .into_iter()
+                    .filter_map(|sp| {
+                        let id = i64_of(CFDictionaryGetValue(sp, k_id.0))?;
+                        Some((id, i64_of(CFDictionaryGetValue(sp, k_type.0)) == Some(4)))
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// Every Space on every display, keyed by id.
+pub fn spaces() -> HashMap<i64, Space> {
+    number_spaces(&displays())
+}
+
+/// Numbers Spaces 1, 2, ... across displays, as Mission Control shows them.
+fn number_spaces(displays: &[Display]) -> HashMap<i64, Space> {
+    let mut out = HashMap::new();
+    for d in displays {
+        for &(id, fullscreen) in &d.spaces {
             let number = out.len() + 1;
             out.insert(
                 id,
                 Space {
                     id,
                     number,
-                    fullscreen: i64_of(unsafe { CFDictionaryGetValue(sp, k_type.0) }) == Some(4),
-                    current: current == Some(id),
+                    fullscreen,
+                    current: d.current == Some(id),
                 },
             );
         }
@@ -151,4 +185,35 @@ pub fn existing_ids() -> Option<HashSet<u32>> {
         .map(|i| unsafe { CFArrayGetValueAtIndex(arr.0, i) } as usize as u32)
         .collect::<HashSet<u32>>()
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spaces_are_numbered_across_displays() {
+        let ds = [
+            Display {
+                spaces: vec![(5, false), (9, true)],
+                current: Some(9),
+            },
+            Display {
+                spaces: vec![(7, false)],
+                current: None,
+            },
+        ];
+        let n = number_spaces(&ds);
+        assert_eq!(n.len(), 3);
+        assert_eq!(
+            (n[&5].number, n[&5].current, n[&5].fullscreen),
+            (1, false, false)
+        );
+        assert_eq!(
+            (n[&9].number, n[&9].current, n[&9].fullscreen),
+            (2, true, true)
+        );
+        assert_eq!((n[&7].number, n[&7].current), (3, false));
+        assert_eq!(ds[0].ids(), vec![5, 9]);
+    }
 }

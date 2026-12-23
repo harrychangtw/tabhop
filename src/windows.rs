@@ -4,6 +4,7 @@
 use crate::ax;
 use crate::ffi::Cf;
 use crate::server::{self, CgWindow};
+use crate::swipe;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
     NSWorkspace,
@@ -140,7 +141,8 @@ pub fn all_windows(apps: &[App]) -> (Vec<Window>, Vec<CgWindow>) {
 }
 
 /// Brings a window forward, switching Space, unhiding its app or restoring it as needed.
-pub fn focus(w: &Window) {
+/// With `instant`, a window on another Space is reached by a swipe without the slide.
+pub fn focus(w: &Window, instant: bool) {
     let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid) else {
         return;
     };
@@ -149,6 +151,9 @@ pub fn focus(w: &Window) {
     }
     if w.minimized {
         ax::set_bool(&w.el, "AXMinimized", false);
+    }
+    if instant && let [space] = server::spaces_of(w.wid)[..] {
+        swipe::to_space(space);
     }
     if !server::bring_forward(w.pid, w.wid) {
         #[allow(deprecated)]
