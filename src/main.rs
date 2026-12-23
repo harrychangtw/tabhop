@@ -2,6 +2,7 @@
 
 mod app;
 mod ax;
+mod favicons;
 mod ffi;
 mod keys;
 mod model;
@@ -127,6 +128,20 @@ fn list_tabs(wid: u32, titles: bool) {
         },
         t.elapsed().as_secs_f64() * 1e3
     );
+    let ids: Vec<String> = tabs::list(w.pid, found.tabs.clone())
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    for _ in 0..2 {
+        let t = std::time::Instant::now();
+        let icons = favicons::for_tabs(&ids);
+        println!(
+            "{} of {} favicons in {:.1} ms",
+            icons.len(),
+            ids.len(),
+            t.elapsed().as_secs_f64() * 1e3
+        );
+    }
     if found.tabs.is_empty() && read.built {
         println!("the tree is built but shows no tabs: the sidebar is hidden (compact mode)");
     }

@@ -4,8 +4,8 @@
 use crate::mru;
 use crate::tabs::Tab;
 use crate::windows::Window;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSFont, NSImage, NSImageView,
     NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView,
@@ -30,6 +30,10 @@ pub trait Entry {
     fn pid(&self) -> i32;
     /// The row's text; `names` maps pids to app names.
     fn label<'a>(&'a self, names: &'a HashMap<i32, String>) -> &'a str;
+    /// An icon of its own, in place of its app's.
+    fn image(&self) -> Option<&NSImage> {
+        None
+    }
 }
 
 impl Entry for Window {
@@ -46,13 +50,23 @@ impl Entry for Window {
     }
 }
 
-impl Entry for Tab {
+/// A tab and its favicon, once read.
+pub struct TabRow {
+    pub tab: Tab,
+    pub icon: Option<Retained<NSImage>>,
+}
+
+impl Entry for TabRow {
     fn pid(&self) -> i32 {
-        self.pid
+        self.tab.pid
     }
 
     fn label<'a>(&'a self, _: &'a HashMap<i32, String>) -> &'a str {
-        &self.title
+        &self.tab.title
+    }
+
+    fn image(&self) -> Option<&NSImage> {
+        self.icon.as_deref()
     }
 }
 
@@ -180,6 +194,11 @@ impl Panel {
         self.visible = true;
     }
 
+    /// Fills the rows again, as after their icons changed.
+    pub fn refresh<E: Entry>(&mut self, items: &[E], names: &HashMap<i32, String>, sel: usize) {
+        self.select(items, names, sel);
+    }
+
     /// Moves the highlight, scrolling if the selection left the visible rows.
     pub fn select<E: Entry>(&mut self, items: &[E], names: &HashMap<i32, String>, sel: usize) {
         if !self.visible {
@@ -220,11 +239,14 @@ impl Panel {
                 row.bg.setHidden(true);
                 continue;
             };
-            let icon = self
-                .icons
-                .entry(item.pid())
-                .or_insert_with(|| app_icon(item.pid()))
-                .clone();
+            let icon = match item.image() {
+                Some(img) => img.retain(),
+                None => self
+                    .icons
+                    .entry(item.pid())
+                    .or_insert_with(|| app_icon(item.pid()))
+                    .clone(),
+            };
             // Rows run top to bottom; AppKit's y axis runs up.
             let y = h - PAD - (i as f64 + 1.0) * ROW_H;
             row.place(y, &icon, item.label(names), self.first + i == sel);

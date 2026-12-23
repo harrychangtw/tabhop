@@ -68,6 +68,11 @@ impl FullTree {
     pub fn switched_on(&self) -> bool {
         self.fresh
     }
+
+    /// Whether another holder switched it on, which may still be waiting for it.
+    pub fn shared(&self) -> bool {
+        self.held && !self.fresh
+    }
 }
 
 impl Drop for FullTree {
@@ -138,8 +143,15 @@ pub fn open(pid: i32, win: &Cf) -> (FullTree, Read<Cf>) {
     let walk = || find_tabs(win.clone());
     let before = walk();
     let tree = FullTree::on(pid);
-    let read = if tree.switched_on() {
-        settle(walk, before.visited, BUILD_WAIT, RETRY_PAUSE)
+    let read = if tree.switched_on() || tree.shared() {
+        // A tree shared with another holder may still be building: its walk before is no
+        // baseline.
+        let before = if tree.switched_on() {
+            before.visited
+        } else {
+            0
+        };
+        settle(walk, before, BUILD_WAIT, RETRY_PAUSE, STEADY)
     } else {
         // Already on: the walk before was a full one.
         let built = !before.tabs.is_empty() || before.groups > 0;
@@ -152,45 +164,66 @@ pub fn open(pid: i32, win: &Cf) -> (FullTree, Read<Cf>) {
     (tree, read)
 }
 
-/// Walks a tree just switched on until it is built, or `wait` has passed. `before` is the
-/// node count from before it was switched on. Built means tabs found, or a larger tree seen
-/// twice in a row with the same count. Tabs found are checked by one more walk, whose
-/// result is used if its count differs: the first may have been of a partly built tree.
+/// How long a tree without tabs must keep its node count before it counts as built: Gecko
+/// builds it in steps, and may pause between them.
+const STEADY: Duration = Duration::from_millis(50);
+
+/// Walks a tree that may still be building until it is built, or `wait` has passed.
+/// `before` is the node count from before it was switched on. Tabs count once two walks in
+/// a row find as many, as a partly built tree may show only some; a walk finding none after
+/// one that found some is ignored. With no tabs, the tree is built once it is larger than
+/// `before` and its node count holds for `steady`.
 fn settle<N>(
     mut walk: impl FnMut() -> Found<N>,
     before: usize,
     wait: Duration,
     pause: Duration,
+    steady: Duration,
 ) -> Read<N> {
     let start = Instant::now();
     let mut walks = 1;
-    let mut last = None;
+    let mut tabs: Option<Found<N>> = None;
+    let mut same_since: Option<(usize, Instant)> = None;
     loop {
         let found = walk();
         walks += 1;
+        let out_of_time = start.elapsed() + pause > wait;
         if !found.tabs.is_empty() {
-            let again = walk();
-            walks += 1;
-            let found = if again.tabs.len() != found.tabs.len() {
-                again
-            } else {
-                found
+            let agrees = tabs.as_ref().map(|t| t.tabs.len()) == Some(found.tabs.len());
+            if agrees || out_of_time {
+                return Read {
+                    found,
+                    walks,
+                    built: true,
+                };
+            }
+            tabs = Some(found);
+        } else if tabs.is_none() {
+            let held = match same_since {
+                Some((n, since)) if n == found.visited => since.elapsed() >= steady,
+                _ => {
+                    same_since = (found.visited > before).then(|| (found.visited, Instant::now()));
+                    false
+                }
             };
-            return Read {
-                found,
-                walks,
-                built: true,
-            };
+            if held || out_of_time {
+                return Read {
+                    found,
+                    walks,
+                    built: held,
+                };
+            }
         }
-        let built = found.visited > before && last == Some(found.visited);
-        if built || start.elapsed() + pause > wait {
-            return Read {
-                found,
-                walks,
-                built,
-            };
+        if out_of_time {
+            // Here only after a walk with no tabs that followed one with some.
+            if let Some(found) = tabs {
+                return Read {
+                    found,
+                    walks,
+                    built: true,
+                };
+            }
         }
-        last = Some(found.visited);
         std::thread::sleep(pause);
     }
 }
@@ -199,6 +232,8 @@ fn settle<N>(
 pub trait Node: Sized {
     fn role(&self) -> Option<String>;
     fn children(&self) -> Vec<Self>;
+    /// The DOM id Gecko gives the node.
+    fn id(&self) -> Option<String>;
 }
 
 impl Node for Cf {
@@ -211,7 +246,15 @@ impl Node for Cf {
             .map(|arr| array_items(arr.0).into_iter().map(Cf::retain).collect())
             .unwrap_or_default()
     }
+
+    fn id(&self) -> Option<String> {
+        ax::attr_string(self, "AXDOMIdentifier")
+    }
 }
+
+/// The DOM id of Zen's essentials, the pinned icons above every workspace. Their tabs are
+/// left out of the list.
+const ESSENTIALS: &str = "zen-essentials";
 
 /// What a walk found and what it cost.
 pub struct Found<N> {
@@ -224,23 +267,26 @@ pub struct Found<N> {
 }
 
 /// Finds the tabs under `root`: every `AXRadioButton` inside an `AXTabGroup`, depth first
-/// down to `MAX_DEPTH`. Zen nests them in groups (pinned, then the rest). Never descends
-/// into web content (`AXWebArea`), the costly part of a browser's tree, or into a tab.
+/// down to `MAX_DEPTH`. Zen nests them in groups (essentials, then the workspace's tabs).
+/// Never descends into web content (`AXWebArea`), the costly part of a browser's tree, into
+/// a tab, or into the essentials group, whose id is the only one read.
 pub fn find_tabs<N: Node>(root: N) -> Found<N> {
     let mut found = Found {
         tabs: Vec::new(),
         visited: 0,
         groups: 0,
     };
-    walk(root, 0, false, &mut found);
+    walk(root, 0, false, false, &mut found);
     found
 }
 
-fn walk<N: Node>(node: N, depth: usize, in_group: bool, found: &mut Found<N>) {
+/// `in_group`: under a tab group; `top`: a tab group's direct child.
+fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut Found<N>) {
     found.visited += 1;
     let role = node.role();
     let in_group = match role.as_deref() {
         Some("AXWebArea") => return,
+        Some("AXGroup") if top && node.id().as_deref() == Some(ESSENTIALS) => return,
         Some("AXRadioButton") if in_group => {
             found.tabs.push(node);
             return;
@@ -252,8 +298,9 @@ fn walk<N: Node>(node: N, depth: usize, in_group: bool, found: &mut Found<N>) {
         _ => in_group,
     };
     if depth < MAX_DEPTH {
+        let top = role.as_deref() == Some("AXTabGroup");
         for child in node.children() {
-            walk(child, depth + 1, in_group, found);
+            walk(child, depth + 1, in_group, top, found);
         }
     }
 }
@@ -278,6 +325,8 @@ pub struct Tab {
     /// The browser's pid, for the icon.
     pub pid: i32,
     pub el: Cf,
+    /// Zen's id for the tab (`zenSyncId` in its session file), empty if unknown.
+    pub id: String,
     pub title: String,
     pub shown: bool,
 }
@@ -288,6 +337,7 @@ pub fn list(pid: i32, found: Vec<Cf>) -> Vec<Tab> {
         .into_iter()
         .map(|el| Tab {
             pid,
+            id: el.id().unwrap_or_default(),
             title: title(&el),
             shown: selected(&el),
             el,
@@ -329,12 +379,16 @@ mod tests {
     }
 
     impl Node for T {
+        /// A role, or `role#id`.
         fn role(&self) -> Option<String> {
             READS.with(|r| r.set(r.get() + 1));
-            Some(self.0.into())
+            Some(self.0.split('#').next().unwrap_or("").into())
         }
         fn children(&self) -> Vec<T> {
             self.1.clone()
+        }
+        fn id(&self) -> Option<String> {
+            self.0.split_once('#').map(|(_, id)| id.into())
         }
     }
 
@@ -419,41 +473,47 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(5);
 
+    /// `settle` with no pause and no steady time, so walks are counted exactly.
+    fn settle_now(walk: impl FnMut() -> Found<()>, before: usize, wait: Duration) -> Read<()> {
+        settle(walk, before, wait, Duration::ZERO, Duration::ZERO)
+    }
+
     #[test]
     fn settle_checks_tabs_with_one_more_walk() {
-        let r = settle(walks(vec![(9, 93)]), 6, WAIT, Duration::ZERO);
+        let r = settle_now(walks(vec![(9, 93)]), 6, WAIT);
         // The walk before, the one that found tabs, and the check.
         assert_eq!(summary(r), (9, 3, true));
     }
 
     #[test]
     fn settle_uses_the_second_walk_when_counts_differ() {
-        let r = settle(walks(vec![(4, 60), (9, 93)]), 6, WAIT, Duration::ZERO);
-        assert_eq!(summary(r), (9, 3, true));
+        let r = settle_now(walks(vec![(4, 60), (9, 93)]), 6, WAIT);
+        assert_eq!(summary(r), (9, 4, true));
     }
 
     #[test]
     fn settle_waits_for_the_tree_to_be_built() {
-        let r = settle(
-            walks(vec![(0, 6), (0, 6), (0, 50), (9, 93)]),
-            6,
-            WAIT,
-            Duration::ZERO,
-        );
+        let r = settle_now(walks(vec![(0, 6), (0, 6), (0, 50), (9, 93)]), 6, WAIT);
         assert_eq!(summary(r), (9, 6, true));
     }
 
     #[test]
     fn settle_calls_a_stable_tree_without_tabs_built() {
         // Compact mode: the tree grows from 6 to 44 nodes and holds there, with no tabs.
-        let r = settle(walks(vec![(0, 6), (0, 44)]), 6, WAIT, Duration::ZERO);
+        let r = settle_now(walks(vec![(0, 6), (0, 44)]), 6, WAIT);
         assert_eq!(summary(r), (0, 4, true));
     }
 
     #[test]
     fn settle_gives_up_on_a_tree_never_built() {
         let pause = Duration::from_millis(2);
-        let r = settle(walks(vec![(0, 6)]), 6, Duration::from_millis(20), pause);
+        let r = settle(
+            walks(vec![(0, 6)]),
+            6,
+            Duration::from_millis(20),
+            pause,
+            Duration::ZERO,
+        );
         let (tabs, walks, built) = summary(r);
         assert_eq!((tabs, built), (0, false));
         assert!((2..=12).contains(&walks), "{walks} walks");
@@ -461,13 +521,74 @@ mod tests {
 
     #[test]
     fn settle_walks_once_with_no_wait() {
+        let r = settle_now(walks(vec![(0, 6), (3, 40)]), 6, Duration::ZERO);
+        assert_eq!(summary(r), (0, 2, false));
+    }
+
+    #[test]
+    fn settle_ignores_a_walk_with_no_tabs_after_one_with_some() {
+        let r = settle_now(walks(vec![(5, 80), (0, 40), (5, 80)]), 6, WAIT);
+        assert_eq!(summary(r), (5, 4, true));
+    }
+
+    #[test]
+    fn settle_keeps_the_last_tabs_when_time_runs_out() {
+        let flip = vec![(4, 60), (9, 93), (4, 60), (0, 40)];
+        let wait = Duration::from_millis(15);
         let r = settle(
-            walks(vec![(0, 6), (3, 40)]),
+            walks(flip),
             6,
-            Duration::ZERO,
+            wait,
+            Duration::from_millis(1),
             Duration::ZERO,
         );
-        assert_eq!(summary(r), (0, 2, false));
+        let (tabs, _, built) = summary(r);
+        assert!(built);
+        assert!(tabs == 4 || tabs == 9, "{tabs} tabs");
+    }
+
+    #[test]
+    fn settle_waits_for_a_tree_without_tabs_to_hold_steady() {
+        let start = Instant::now();
+        let steady = Duration::from_millis(20);
+        let r = settle(
+            walks(vec![(0, 6), (0, 44)]),
+            6,
+            WAIT,
+            Duration::from_millis(1),
+            steady,
+        );
+        assert_eq!((r.found.tabs.len(), r.built), (0, true));
+        assert!(start.elapsed() >= steady);
+    }
+
+    #[test]
+    fn settle_does_not_take_a_pause_in_the_build_for_compact_mode() {
+        // The chrome is built and holds at 44 nodes for less than `steady`, then the sidebar.
+        let mut seq = vec![(0, 6)];
+        seq.extend(std::iter::repeat_n((0, 44), 5));
+        seq.push((9, 93));
+        let steady = Duration::from_millis(50);
+        let r = settle(walks(seq), 6, WAIT, Duration::from_millis(1), steady);
+        assert_eq!((r.found.tabs.len(), r.built), (9, true));
+    }
+
+    #[test]
+    fn skips_the_essentials_group_only() {
+        let tree = T(
+            "AXTabGroup",
+            vec![
+                T("AXGroup#zen-essentials", vec![tab("e1"), tab("e2")]),
+                T(
+                    "AXGroup#zen-tabs-wrapper",
+                    vec![tab("1"), T("AXGroup#zen-essentials", vec![tab("2")])],
+                ),
+            ],
+        );
+        let found = find_tabs(tree);
+        let names: Vec<&str> = found.tabs.iter().map(|t| t.1[0].0).collect();
+        // A group named so deeper down is not Zen's essentials.
+        assert_eq!(names, ["1", "2"]);
     }
 
     #[test]

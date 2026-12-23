@@ -2,11 +2,12 @@
 //! all driven from the main thread.
 
 use crate::ax;
+use crate::favicons;
 use crate::keys::Command;
 use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
-use crate::panel::Panel;
+use crate::panel::{Panel, TabRow};
 use crate::tabs::{self, FullTree, Tab};
 use crate::tap;
 use crate::windows::{self, Window};
@@ -17,7 +18,7 @@ use dispatch2::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, sel};
+use objc2::{AnyThread, MainThreadMarker, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification, NSImage,
     NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
@@ -61,8 +62,10 @@ struct State {
 
 /// A Zen window's tabs, with the tree kept on so they can be pressed.
 struct TabView {
+    /// The read it came from, so its favicons find it.
+    read: u64,
     win: Window,
-    tabs: Vec<Tab>,
+    tabs: Vec<TabRow>,
     sel: usize,
     tree: FullTree,
 }
@@ -380,27 +383,27 @@ impl State {
         let n = self.reads;
         self.reading = Some((n, at));
         let w = w.clone();
-        let spawned = std::thread::Builder::new()
-            .name("flit-tabs".into())
-            .spawn(move || {
+        let spawned = off_main(move || {
+            let t = Instant::now();
+            let (tree, read) = tabs::open(w.pid, &w.el);
+            let out = TabRead {
+                tabs: tabs::list(w.pid, read.found.tabs),
+                built: read.built,
+                walks: read.walks,
+                took: t.elapsed(),
+                tree,
+            };
+            let ids: Vec<String> = out.tabs.iter().map(|t| t.id.clone()).collect();
+            on_main(move |st| st.tabs_read(n, w, out));
+            // Titles first; favicons, which may mean parsing Zen's session file, after.
+            if !ids.is_empty() {
                 let t = Instant::now();
-                let (tree, read) = tabs::open(w.pid, &w.el);
-                let out = TabRead {
-                    tabs: tabs::list(w.pid, read.found.tabs),
-                    built: read.built,
-                    walks: read.walks,
-                    took: t.elapsed(),
-                    tree,
-                };
-                DispatchQueue::main().exec_async(move || {
-                    STATE.with_borrow_mut(|s| {
-                        if let Some(st) = s.as_mut() {
-                            st.tabs_read(n, w, out);
-                        }
-                    })
-                });
-            });
-        if spawned.is_err() {
+                let icons = favicons::for_tabs(&ids);
+                let took = t.elapsed();
+                on_main(move |st| st.tab_icons(n, icons, took));
+            }
+        });
+        if !spawned {
             self.reading = None;
         }
     }
@@ -408,6 +411,7 @@ impl State {
     /// Shows the tabs read for window `w`, or says why there are none.
     fn tabs_read(&mut self, n: u64, w: Window, out: TabRead) {
         let Some((_, pressed)) = self.reading.filter(|&(r, _)| r == n && self.open) else {
+            off_main(move || drop(out));
             return;
         };
         self.reading = None;
@@ -415,11 +419,17 @@ impl State {
         let rows = out.tabs.len();
         if out.tabs.is_empty() {
             self.note = Some(if out.built { COMPACT_NOTE } else { UNREAD_NOTE });
+            off_main(move || drop(out.tree));
         } else {
             self.tabs = Some(TabView {
+                read: n,
                 sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
                 win: w,
-                tabs: out.tabs,
+                tabs: out
+                    .tabs
+                    .into_iter()
+                    .map(|tab| TabRow { tab, icon: None })
+                    .collect(),
                 tree: out.tree,
             });
         }
@@ -437,10 +447,34 @@ impl State {
         }
     }
 
+    /// Puts the favicons read for tab read `n` on its rows, if its list is still open.
+    fn tab_icons(&mut self, n: u64, icons: Vec<(String, Vec<u8>)>, took: Duration) {
+        let Some(v) = self.tabs.as_mut().filter(|v| v.read == n) else {
+            return;
+        };
+        let found = icons.len();
+        let by_id: HashMap<String, Vec<u8>> = icons.into_iter().collect();
+        for row in &mut v.tabs {
+            if let Some(bytes) = by_id.get(&row.tab.id) {
+                row.icon = image(bytes);
+            }
+        }
+        self.panel.refresh(&v.tabs, &self.names, v.sel);
+        if let Some(tr) = &self.trace {
+            eprintln!(
+                "favicons t={:.3} found={found} of={} read_ms={:.2}",
+                tr.started.elapsed().as_secs_f64(),
+                v.tabs.len(),
+                ms(took),
+            );
+        }
+    }
+
     /// Left arrow: back from a tab list to the windows; moves back otherwise.
     fn back(&mut self) {
-        if self.tabs.take().is_some() {
+        if let Some(v) = self.tabs.take() {
             self.draw();
+            discard(v);
         } else {
             self.step(-1);
         }
@@ -450,7 +484,7 @@ impl State {
         if let Some(v) = self.tabs.take() {
             self.model.touch(v.win.wid);
             self.close();
-            show_tab(v);
+            show_tab(v, self.generation);
             return;
         }
         // A window just minimised with M stays minimised.
@@ -465,6 +499,8 @@ impl State {
 
     /// Minimises the selected window and keeps its row, so the selection does not jump.
     fn minimize(&mut self) {
+        // A read in flight is for a window that is no longer there to drill into.
+        self.reading = None;
         let Some(w) = self.items.get_mut(self.sel) else {
             return;
         };
@@ -478,6 +514,7 @@ impl State {
     /// Asks the selected window's app to quit and drops its rows. An app that refuses
     /// (unsaved work) keeps its windows; they show again next time.
     fn quit(&mut self) {
+        self.reading = None;
         let Some(pid) = self.items.get(self.sel).map(|w| w.pid) else {
             return;
         };
@@ -497,18 +534,21 @@ impl State {
 
     fn close(&mut self) {
         self.open = false;
-        self.tabs = None;
         self.reading = None;
         self.note = None;
         self.minimized_now.clear();
         self.panel.hide();
         self.items.clear();
+        if let Some(v) = self.tabs.take() {
+            discard(v);
+        }
     }
 }
 
 /// Shows the chosen tab off the main thread (the browser may take a moment to report it
-/// shown), switches the tree off, then brings the window forward.
-fn show_tab(v: TabView) {
+/// shown), then brings the window forward unless the switcher opened again since the
+/// opening `g`, then switches the tree off.
+fn show_tab(v: TabView, g: u64) {
     let TabView {
         win,
         tabs,
@@ -516,16 +556,52 @@ fn show_tab(v: TabView) {
         tree,
         ..
     } = v;
-    let _ = std::thread::Builder::new()
-        .name("flit-tabs".into())
-        .spawn(move || {
-            if let Some(tab) = tabs.get(sel) {
-                tabs::press(&tab.el);
+    let tab = tabs.get(sel).map(|row| row.tab.el.clone());
+    off_main(move || {
+        if let Some(tab) = tab {
+            tabs::press(&tab);
+        }
+        DispatchQueue::main().exec_async(move || {
+            let current = STATE.with_borrow(|s| s.as_ref().is_some_and(|st| st.generation == g));
+            if current {
+                windows::focus(&win);
             }
-            drop(tabs);
-            drop(tree);
-            DispatchQueue::main().exec_async(move || windows::focus(&win));
         });
+        drop(tree);
+    });
+}
+
+/// Runs `f` with the switcher's state on the main thread, later.
+fn on_main(f: impl FnOnce(&mut State) + Send + 'static) {
+    DispatchQueue::main().exec_async(move || {
+        STATE.with_borrow_mut(|s| {
+            if let Some(st) = s.as_mut() {
+                f(st);
+            }
+        })
+    });
+}
+
+/// An image from encoded bytes (PNG, ICO, SVG), `None` if AppKit cannot read them.
+fn image(bytes: &[u8]) -> Option<Retained<NSImage>> {
+    let data = objc2_foundation::NSData::with_bytes(bytes);
+    let img = NSImage::initWithData(NSImage::alloc(), &data)?;
+    img.isValid().then_some(img)
+}
+
+/// Runs `f` on a new thread: tab reads, presses, and switching a tree off, each of which
+/// can wait on the browser.
+fn off_main(f: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new()
+        .name("flit-tabs".into())
+        .spawn(f)
+        .is_ok()
+}
+
+/// Drops a tab list, switching its tree off off the main thread: that waits on the browser.
+fn discard(v: TabView) {
+    let tree = v.tree;
+    off_main(move || drop(tree));
 }
 
 fn status_item(mtm: MainThreadMarker) -> Retained<NSStatusItem> {

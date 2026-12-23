@@ -45,7 +45,12 @@ Switch on Flit; it starts by itself once the grant applies.
 M and Q are key positions on a US layout, as the other shortcuts are.
 
 In a Zen window's tab list, releasing Cmd (or Return) shows the selected tab and brings the
-window forward; Esc closes without switching; M and Q do nothing. The tabs are read when you
+window forward; Esc closes without switching; M and Q do nothing. The list leaves out Zen's
+essentials (the pinned icons above every workspace). Each tab shows its favicon, taken from
+Zen's session file (`sessionstore-backups/recovery.jsonlz4` in the newest profile), which Flit
+reads only when a tab list opens and the file has changed; the titles show first and the
+icons a moment later. A tab opened in the last few seconds may show Zen's icon until Zen saves
+its session again. The tabs are read when you
 press the right arrow, never before. Zen shows its tabs to Accessibility only while its sidebar
 is on screen, so in compact mode the panel says the tabs are hidden and keeps the window list.
 On any other window the right arrow moves the selection, as before.
