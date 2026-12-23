@@ -10,11 +10,12 @@ mod observe;
 mod panel;
 mod server;
 mod tap;
+mod thumbs;
 mod windows;
 
 use std::collections::HashMap;
 
-const USAGE: &str = "usage: flit [list [--titles] | focus WID]";
+const USAGE: &str = "usage: flit [list [--titles] | focus WID | thumbs]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,6 +34,7 @@ fn main() {
         ["list"] => list(false),
         ["list", "--titles"] => list(true),
         ["focus", wid] => focus(wid.parse().unwrap_or(0)),
+        ["thumbs"] => thumbs(),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(64);
@@ -95,6 +97,88 @@ fn focus(wid: u32) {
         None => {
             eprintln!("flit: no window {wid}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// Captures every listed window once with each capture call still present, one after
+/// another and then in parallel, and prints the timings. Never saves an image.
+fn thumbs() {
+    if !thumbs::granted() {
+        eprintln!("flit: Screen Recording is not granted");
+        thumbs::request();
+        std::process::exit(2);
+    }
+    let scale = objc2::MainThreadMarker::new()
+        .and_then(objc2_app_kit::NSScreen::mainScreen)
+        .map_or(2.0, |s| s.backingScaleFactor());
+    let apps = windows::regular_apps();
+    let (wins, cg) = windows::all_windows(&apps);
+    let names: HashMap<i32, &str> = apps.iter().map(|a| (a.pid, a.name.as_str())).collect();
+    let size: HashMap<u32, (f64, f64)> = cg.iter().map(|w| (w.wid, (w.w, w.h))).collect();
+    let spaces = server::spaces();
+    let targets: Vec<thumbs::Target> = wins
+        .iter()
+        .map(|w| {
+            let (sw, sh) = size.get(&w.wid).copied().unwrap_or((0.0, 0.0));
+            thumbs::Target {
+                wid: w.wid,
+                w: sw,
+                h: sh,
+            }
+        })
+        .collect();
+    println!("{} windows, scale {scale}", targets.len());
+    let t = std::time::Instant::now();
+    let known = thumbs::sck_windows();
+    println!(
+        "sck shareable content: {} windows in {:.1} ms",
+        known.as_ref().map_or(0, |k| k.len()),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    for backend in thumbs::Backend::ALL {
+        if !backend.available() {
+            println!("{}: not available", backend.name());
+            continue;
+        }
+        for parallel in [false, true] {
+            let shots = thumbs::capture(backend, &targets, scale, parallel);
+            let mode = if parallel { "parallel" } else { "serial" };
+            for (s, w) in shots.iter().zip(&wins) {
+                let sp: Vec<String> = server::spaces_of(w.wid)
+                    .iter()
+                    .map(|id| match spaces.get(id) {
+                        Some(s) => format!("{}{}", s.number, if s.current { "*" } else { "" }),
+                        None => "?".into(),
+                    })
+                    .collect();
+                let (pw, ph) = s.pixels();
+                println!(
+                    "{} {mode} {:>7} space={:<4} min={} hidden_app={} done_ms={:.1} image={} blank={} px={pw}x{ph} | {}",
+                    backend.name(),
+                    s.wid,
+                    if sp.is_empty() {
+                        "-".into()
+                    } else {
+                        sp.join(",")
+                    },
+                    w.minimized as u8,
+                    apps.iter().any(|a| a.pid == w.pid && a.hidden) as u8,
+                    s.ms,
+                    s.image.is_some() as u8,
+                    s.blank() as u8,
+                    names.get(&w.pid).unwrap_or(&"?"),
+                );
+            }
+            let done: Vec<f64> = shots.iter().map(|s| s.ms).collect();
+            let (_, last) = thumbs::median_max(&done);
+            println!(
+                "{} {mode} last_done_ms={last:.1} images={}/{} blank={}",
+                backend.name(),
+                shots.iter().filter(|s| s.image.is_some()).count(),
+                shots.len(),
+                shots.iter().filter(|s| s.blank()).count(),
+            );
         }
     }
 }
