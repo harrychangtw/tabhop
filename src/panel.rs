@@ -6,15 +6,16 @@
 use crate::mru;
 use crate::tabs::Tab;
 use crate::windows::Window;
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSFont, NSImage, NSImageScaling,
-    NSImageView, NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSBezierPath, NSBox, NSBoxType, NSColor, NSEvent, NSFont, NSImage,
+    NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen,
+    NSTextField, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 use std::collections::HashMap;
 
 const WIDTH: f64 = 600.0;
@@ -22,6 +23,8 @@ const ROW_H: f64 = 44.0;
 const PAD: f64 = 8.0;
 const ICON: f64 = 32.0;
 const FONT: f64 = 14.0;
+/// The panel's corner radius.
+const RADIUS: f64 = 12.0;
 /// Narrowest panel with a note, so one tile's width does not cut its text.
 const NOTE_W: f64 = 300.0;
 /// The most of the screen's height the rows take.
@@ -32,8 +35,9 @@ const TILE_H: f64 = 182.0;
 const THUMB_W: f64 = 200.0;
 const THUMB_H: f64 = 125.0;
 const TILE_ICON: f64 = 28.0;
-/// A label's height; its text draws from the top.
+/// A label's height; its text draws from the top, its middle `LABEL_MID` below it.
 const LABEL_H: f64 = 20.0;
+const LABEL_MID: f64 = 9.0;
 /// Rows (or tiles) built up front; also the most ever shown at once.
 const MAX_ROWS: usize = 24;
 /// A row's size, and a tile's.
@@ -220,11 +224,7 @@ impl Panel {
         root.setMaterial(NSVisualEffectMaterial::HUDWindow);
         root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         root.setState(NSVisualEffectState::Active);
-        root.setWantsLayer(true);
-        if let Some(layer) = root.layer() {
-            layer.setCornerRadius(12.0);
-            layer.setMasksToBounds(true);
-        }
+        root.setMaskImage(Some(&rounded_mask(RADIUS)));
         panel.setContentView(Some(&root));
 
         let rows = (0..MAX_ROWS).map(|_| Row::new(mtm, &root, tiles)).collect();
@@ -276,15 +276,16 @@ impl Panel {
             h += ROW_H;
         }
         self.size = (w, h);
-        let x = area.origin.x + (area.size.width - w) / 2.0;
-        let y = area.origin.y + (area.size.height - h) / 2.0;
+        // Whole points, so text and icons stay sharp on a 1x display.
+        let x = (area.origin.x + (area.size.width - w) / 2.0).round();
+        let y = (area.origin.y + (area.size.height - h) / 2.0).round();
         self.panel.setFrame_display(rect(x, y, w, h), false);
         self.root.setFrame(rect(0.0, 0.0, w, h));
         self.fill(items, names, sel);
         if let Some(text) = note {
             self.note.setStringValue(&NSString::from_str(text));
             self.note.setFrame(rect(
-                PAD + 8.0,
+                PAD + icon_x(self.tiled),
                 PAD + (ROW_H - 18.0) / 2.0,
                 w - 4.0 * PAD,
                 18.0,
@@ -468,10 +469,9 @@ impl Row {
     fn arrange(&self, tiled: bool) {
         let (tw, th) = if tiled { TILE } else { ROW };
         let (icon, label) = if tiled {
-            let m = (tw - THUMB_W) / 2.0;
-            let y = (th - THUMB_H - m - TILE_ICON) / 2.0;
-            // The text's middle sits about two thirds of a font size below the label's top.
-            let label_y = y + TILE_ICON / 2.0 - LABEL_H + FONT * 2.0 / 3.0;
+            let m = icon_x(true);
+            let y = ((th - THUMB_H - m - TILE_ICON) / 2.0).floor();
+            let label_y = label_y(y + TILE_ICON / 2.0);
             let label_w = tw - 2.0 * m - TILE_ICON - 8.0;
             (
                 rect(m, y, TILE_ICON, TILE_ICON),
@@ -479,10 +479,10 @@ impl Row {
             )
         } else {
             (
-                rect(8.0, (th - ICON) / 2.0, ICON, ICON),
+                rect(icon_x(false), (th - ICON) / 2.0, ICON, ICON),
                 rect(
-                    8.0 + ICON + 10.0,
-                    (th - LABEL_H) / 2.0,
+                    icon_x(false) + ICON + 10.0,
+                    label_y(th / 2.0),
                     tw - ICON - 26.0,
                     LABEL_H,
                 ),
@@ -511,6 +511,35 @@ impl Row {
         self.label.setTextColor(Some(&color));
         self.bg.setHidden(false);
     }
+}
+
+/// The x of the icon in a tile, level with the thumbnail's box, or in a row.
+fn icon_x(tiled: bool) -> f64 {
+    if tiled { (TILE_W - THUMB_W) / 2.0 } else { 8.0 }
+}
+
+/// The y of a label whose text is centred on `mid`, as an icon beside it is.
+fn label_y(mid: f64) -> f64 {
+    mid + LABEL_MID - LABEL_H
+}
+
+/// A mask with rounded corners that stretches to any size (an image's default). A layer's corner radius would clip
+/// the panel's content but not the blur behind it, which then shows as square corners.
+fn rounded_mask(radius: f64) -> Retained<NSImage> {
+    let side = 2.0 * radius + 1.0;
+    let draw = RcBlock::new(move |r: NSRect| {
+        NSColor::blackColor().set();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius).fill();
+        true.into()
+    });
+    let mask = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &draw);
+    mask.setCapInsets(NSEdgeInsets {
+        top: radius,
+        left: radius,
+        bottom: radius,
+        right: radius,
+    });
+    mask
 }
 
 fn app_icon(pid: i32) -> Retained<NSImage> {

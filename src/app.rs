@@ -92,8 +92,8 @@ struct TabRead {
     took: Duration,
 }
 
-const COMPACT_NOTE: &str = "Zen's tabs are hidden in compact mode";
-const UNREAD_NOTE: &str = "Zen's tabs could not be read";
+const COMPACT_NOTE: &str = "Zen’s tabs are hidden in compact mode";
+const UNREAD_NOTE: &str = "Zen’s tabs could not be read";
 /// Longest wait, per Space swiped, for a swipe to land before the window is brought forward
 /// anyway; the Dock was measured to land one Space in 22 to 67 ms.
 const SWIPE_TIMEOUT: Duration = Duration::from_millis(150);
