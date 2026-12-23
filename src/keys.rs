@@ -41,10 +41,12 @@ pub enum Command {
         back: bool,
     },
     Move(i32),
-    /// Right arrow: into the selected window's tabs, or the next row.
+    /// Right arrow: into the selected window's tabs, or the next item.
     Drill,
-    /// Left arrow: back to the window list, or the previous row.
+    /// Left arrow: back to the window list, or the previous item.
     Back,
+    /// Up or down a row: in a grid of tiles a whole row, in a list one item.
+    Row(i32),
     Commit,
     Cancel,
     /// Minimise the selected window; the panel stays open.
@@ -113,8 +115,8 @@ impl Switch {
                             self.open = false;
                             Some(Command::Commit)
                         }
-                        KEY_UP => Some(Command::Move(-1)),
-                        KEY_DOWN => Some(Command::Move(1)),
+                        KEY_UP => Some(Command::Row(-1)),
+                        KEY_DOWN => Some(Command::Row(1)),
                         KEY_LEFT => Some(Command::Back),
                         // Holding it moves on: only a fresh press opens a tab list.
                         KEY_RIGHT if repeat => Some(Command::Move(1)),
@@ -252,7 +254,7 @@ mod tests {
         );
         assert_eq!(
             s.feed(down(KEY_UP, true, false)),
-            eat(Some(Command::Move(-1)))
+            eat(Some(Command::Row(-1)))
         );
         assert_eq!(
             s.feed(down(KEY_RIGHT, true, false)),
@@ -260,7 +262,7 @@ mod tests {
         );
         assert_eq!(
             s.feed(down(KEY_DOWN, true, false)),
-            eat(Some(Command::Move(1)))
+            eat(Some(Command::Row(1)))
         );
         assert_eq!(
             s.feed(down(KEY_RETURN, true, false)),

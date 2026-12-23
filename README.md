@@ -1,8 +1,8 @@
 # Flit
 
 A light Cmd+Tab window switcher for macOS, in Rust. It lists windows, not apps: every window on
-every Space, most recently used first, each with its app icon and title. No thumbnails, so it
-needs no Screen Recording permission. Working name.
+every Space, most recently used first, each with a thumbnail, its app icon and title. Without
+the Screen Recording permission it is a plain list of icons and titles. Working name.
 
 ## Build
 
@@ -29,14 +29,19 @@ for permission to control other apps. On macOS 27.3 that grant is under System S
 Privacy & Security > **System & App Protection Override** (earlier versions: Accessibility).
 Switch on Flit; it starts by itself once the grant applies.
 
+Thumbnails need a second, optional grant: System Settings > Privacy & Security > **Screen &
+System Audio Recording**, add Flit and switch it on, then quit and reopen Flit. Flit never asks
+for it; without it the panel is a list.
+
 ## Use
 
 | Keys | What |
 | --- | --- |
 | Cmd+Tab | open, then next window |
 | Cmd+Shift+Tab | previous window |
-| arrows | move the selection |
-| right arrow on a Zen window | list its tabs instead (left arrow goes back) |
+| Left, Right | move the selection by one |
+| Up, Down | move by a row of tiles (by one in the list) |
+| Right on a Zen window | list its tabs instead (Left goes back to the windows) |
 | release Cmd, or Return | switch to the selected window |
 | Esc | close without switching |
 | M | minimise the selected window (it stays minimised when you let go) |
@@ -53,7 +58,9 @@ icons a moment later. A tab opened in the last few seconds may show Zen's icon u
 its session again. The tabs are read when you
 press the right arrow, never before. Zen shows its tabs to Accessibility only while its sidebar
 is on screen, so in compact mode the panel says the tabs are hidden and keeps the window list.
-On any other window, or a Zen window just minimised with M, the right arrow moves the selection, as before; holding it down keeps moving and never opens a tab list.
+The tabs are always a list, also when the windows are tiles. On any other window, or a Zen
+window just minimised with M, the right arrow moves the selection; holding it down keeps moving
+and never opens a tab list. Tab moves past a Zen window.
 
 A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
 100 ms before it shows, on the screen under the pointer. Minimised windows and hidden apps' windows are listed last.
@@ -92,8 +99,24 @@ Run from a terminal, these need the terminal itself to have the grant; through t
 they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
 `FLIT_TRACE=1` prints a latency line per panel shown, and per tab list read, to stderr.
 
+## Thumbnails
+
+With Screen Recording granted, the panel is a centred grid of tiles: a thumbnail above the app
+icon and title. Each window is captured once when Cmd+Tab is pressed, four at a time, with
+SkyLight's private capture call, the only one that returns minimised windows and windows on other
+Spaces; if a future macOS drops it, ScreenCaptureKit is used instead, which misses windows on
+other Spaces. A thumbnail fills its tile as it arrives, usually before the panel shows. Nothing
+is captured while the panel is closed, and the images are dropped when it closes.
+
+`flit bench [N]` opens the panel N times (10 by default) invisibly, without the keyboard hook,
+and prints the median and worst panel-ready and last-thumbnail times. `flit dummies N` opens N
+plain windows in a separate process, so the bench can reach a set window count. Run both
+through the app bundle, as above, so they use Flit's grants.
+
 ## Credits
 
 The remote-token sweep that reaches windows on other Spaces and the SkyLight focus records follow
 ztab (MIT, Dmitry Tsigelnik) and flick (MIT, George Nijo), which in turn follow AltTab's approach.
-No AltTab code is used. The instant Space switch follows InstantSpaceSwitcher (MIT, jurplel). Their notices are in `THIRD_PARTY.md`.
+No AltTab code is used. The instant Space switch follows InstantSpaceSwitcher (MIT, jurplel).
+The SkyLight capture call is declared as yabai (MIT) declares it. Their notices are in
+`THIRD_PARTY.md`.

@@ -32,6 +32,10 @@ pub const kCGEventSourceStateCombinedSessionState: i32 = 0;
 pub const kCGEventFlagMaskShift: u64 = 0x0002_0000;
 pub const kCGEventFlagMaskCommand: u64 = 0x0010_0000;
 
+pub const kCGImageAlphaPremultipliedFirst: u32 = 2;
+pub const kCGBitmapByteOrder32Little: u32 = 2 << 12;
+pub const kCGInterpolationMedium: i32 = 4;
+
 pub const kCFNumberSInt64Type: i32 = 4;
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 
@@ -111,6 +115,20 @@ unsafe extern "C" {
     pub fn CGEventCreateFromData(alloc: CFTypeRef, data: CFTypeRef) -> CGEventRef;
     pub fn CGEventPost(tap: u32, event: CGEventRef);
     pub fn CGRectMakeWithDictionaryRepresentation(dict: CFTypeRef, rect: *mut CGRect) -> bool;
+    pub fn CGColorSpaceCreateDeviceRGB() -> CFTypeRef;
+    pub fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: CFTypeRef,
+        info: u32,
+    ) -> CFTypeRef;
+    pub fn CGBitmapContextCreateImage(ctx: CFTypeRef) -> CFTypeRef;
+    pub fn CGContextDrawImage(ctx: CFTypeRef, rect: CGRect, image: CFTypeRef);
+    pub fn CGContextSetInterpolationQuality(ctx: CFTypeRef, quality: i32);
+    pub fn CGPreflightScreenCaptureAccess() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -158,9 +176,9 @@ unsafe extern "C" {
     pub fn CFStringGetLength(s: CFTypeRef) -> isize;
     pub fn CFStringGetMaximumSizeForEncoding(len: isize, encoding: u32) -> isize;
     pub fn CFStringGetCString(s: CFTypeRef, buf: *mut c_char, size: isize, encoding: u32) -> bool;
-    pub fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: isize) -> CFTypeRef;
     pub fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     pub fn CFDataGetLength(data: CFTypeRef) -> isize;
+    pub fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: isize) -> CFTypeRef;
     pub static kCFPreferencesAnyApplication: CFTypeRef;
     pub fn CFPreferencesGetAppBooleanValue(
         key: CFTypeRef,
@@ -206,7 +224,8 @@ pub struct Cf(pub CFTypeRef);
 impl Cf {
     /// Takes ownership of a +1 reference; `None` for null.
     pub fn new(ptr: CFTypeRef) -> Option<Cf> {
-        (!ptr.is_null()).then_some(Cf(ptr))
+        // Lazily: a `Cf` built from null would be released on drop.
+        (!ptr.is_null()).then(|| Cf(ptr))
     }
 
     /// Retains a borrowed reference.
@@ -312,6 +331,34 @@ pub fn array_items(arr: CFTypeRef) -> Vec<CFTypeRef> {
     }
 }
 
+/// `rusage_info_v0` from `<libproc.h>`.
+#[repr(C)]
+#[derive(Default)]
+struct RusageInfoV0 {
+    uuid: [u8; 16],
+    user_time: u64,
+    system_time: u64,
+    pkg_idle_wkups: u64,
+    interrupt_wkups: u64,
+    pageins: u64,
+    wired_size: u64,
+    resident_size: u64,
+    phys_footprint: u64,
+    proc_start_abstime: u64,
+    proc_exit_abstime: u64,
+}
+
+unsafe extern "C" {
+    fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut RusageInfoV0) -> c_int;
+}
+
+/// This process's physical footprint in bytes.
+pub fn phys_footprint() -> Option<u64> {
+    let mut info = RusageInfoV0::default();
+    let pid = std::process::id() as c_int;
+    (unsafe { proc_pid_rusage(pid, 0, &mut info) } == 0).then_some(info.phys_footprint)
+}
+
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -322,6 +369,22 @@ unsafe extern "C" {
 pub const SIGINT: c_int = 2;
 pub const SIGTERM: c_int = 15;
 pub const SIG_IGN: usize = 1;
+
+// Linked for its classes, which are looked up by name.
+#[link(name = "ScreenCaptureKit", kind = "framework")]
+unsafe extern "C" {}
+
+/// A symbol of the library at `lib`, `None` if either is missing.
+pub fn sym(lib: &std::ffi::CStr, name: &std::ffi::CStr) -> Option<*mut c_void> {
+    unsafe {
+        let h = dlopen(lib.as_ptr(), 1);
+        if h.is_null() {
+            return None;
+        }
+        let p = dlsym(h, name.as_ptr());
+        (!p.is_null()).then_some(p)
+    }
+}
 
 type MainConnectionId = unsafe extern "C" fn() -> c_int;
 type CopySpacesForWindows = unsafe extern "C" fn(c_int, c_int, CFTypeRef) -> CFTypeRef;

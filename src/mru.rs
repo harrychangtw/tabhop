@@ -91,6 +91,26 @@ pub fn step(sel: usize, delta: i32, len: usize) -> usize {
     (sel as i64 + delta as i64).rem_euclid(len as i64) as usize
 }
 
+/// Moves a selection one row of a `cols`-wide grid up (`delta` < 0) or down. Past the
+/// last full column it lands on the last item; past the top or bottom row it stays. With
+/// one column it steps and wraps like `step`.
+pub fn step_row(sel: usize, delta: i32, cols: usize, len: usize) -> usize {
+    if cols <= 1 {
+        return step(sel, delta, len);
+    }
+    if len == 0 {
+        return 0;
+    }
+    if delta < 0 {
+        return sel.checked_sub(cols).unwrap_or(sel);
+    }
+    match sel + cols {
+        t if t < len => t,
+        _ if sel / cols < (len - 1) / cols => len - 1,
+        _ => sel,
+    }
+}
+
 /// The first row shown when only `cap` of `len` rows fit: the previous start, moved as
 /// little as needed to keep the selection in view.
 pub fn first_visible(sel: usize, len: usize, cap: usize, prev: usize) -> usize {
@@ -105,6 +125,20 @@ pub fn first_visible(sel: usize, len: usize, cap: usize, prev: usize) -> usize {
         prev
     };
     start.min(len - cap)
+}
+
+/// `first_visible` for a grid `cols` wide, scrolling a whole row at a time, so the rows on
+/// screen are the rows `step_row` counts. With one column it is `first_visible`.
+pub fn first_visible_in_rows(
+    sel: usize,
+    len: usize,
+    cap: usize,
+    prev: usize,
+    cols: usize,
+) -> usize {
+    let cols = cols.max(1);
+    let rows = len.div_ceil(cols);
+    first_visible(sel / cols, rows, cap / cols, prev / cols) * cols
 }
 
 #[cfg(test)]
@@ -189,6 +223,28 @@ mod tests {
     }
 
     #[test]
+    fn rows_scroll_whole_rows() {
+        // 20 windows, 6 wide, 3 rows on screen: first stays a multiple of 6.
+        assert_eq!(first_visible_in_rows(17, 20, 18, 0, 6), 0);
+        assert_eq!(first_visible_in_rows(18, 20, 18, 0, 6), 6);
+        assert_eq!(first_visible_in_rows(19, 20, 18, 6, 6), 6);
+        assert_eq!(first_visible_in_rows(5, 20, 18, 6, 6), 0);
+        assert_eq!(first_visible_in_rows(14, 20, 18, 6, 6), 6);
+        // From the bottom-left of that view, Down reaches the last, partial row.
+        assert_eq!(step_row(14, 1, 6, 20), 19);
+        assert_eq!(first_visible_in_rows(19, 20, 18, 6, 6), 6);
+        // Fits on screen: never scrolls.
+        assert_eq!(first_visible_in_rows(10, 11, 18, 0, 6), 0);
+        // One column is the list.
+        for (sel, prev) in [(4, 0), (9, 1), (0, 6), (8, 9)] {
+            assert_eq!(
+                first_visible_in_rows(sel, 10, 4, prev, 1),
+                first_visible(sel, 10, 4, prev)
+            );
+        }
+    }
+
+    #[test]
     fn first_visible_scrolls_only_as_needed() {
         assert_eq!(first_visible(3, 5, 10, 0), 0);
         assert_eq!(first_visible(3, 5, 0, 2), 0);
@@ -198,5 +254,22 @@ mod tests {
         assert_eq!(first_visible(0, 10, 4, 6), 0);
         assert_eq!(first_visible(7, 10, 4, 6), 6);
         assert_eq!(first_visible(8, 10, 4, 9), 6);
+    }
+
+    #[test]
+    fn step_row_moves_by_a_row_in_a_grid() {
+        // 11 items, 6 columns: rows 0..6 and 6..11.
+        assert_eq!(step_row(2, 1, 6, 11), 8);
+        assert_eq!(step_row(8, -1, 6, 11), 2);
+        assert_eq!(step_row(5, 1, 6, 11), 10);
+        assert_eq!(step_row(3, -1, 6, 11), 3);
+        assert_eq!(step_row(8, 1, 6, 11), 8);
+        assert_eq!(step_row(0, 1, 6, 0), 0);
+    }
+
+    #[test]
+    fn step_row_in_a_list_wraps() {
+        assert_eq!(step_row(0, -1, 1, 3), 2);
+        assert_eq!(step_row(2, 1, 1, 3), 0);
     }
 }
