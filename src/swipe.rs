@@ -25,16 +25,30 @@ pub fn plan(spaces: &[i64], current: i64, target: i64) -> Option<(Dir, usize)> {
     }
 }
 
-/// Moves to Space `target` by swipes: the number of Spaces swiped. `None`, with nothing
-/// posted, when it is current, not found, or the Mac has more than one display: a swipe acts
-/// on the display under the pointer, which may not be the one holding `target`.
-pub fn to_space(target: i64) -> Option<usize> {
+/// The Spaces passed going from `current` to `target`, both included, in passing order.
+pub fn path(spaces: &[i64], current: i64, target: i64) -> Option<Vec<i64>> {
+    let from = spaces.iter().position(|&s| s == current)?;
+    let to = spaces.iter().position(|&s| s == target)?;
+    let mut p = spaces[from.min(to)..=from.max(to)].to_vec();
+    if to < from {
+        p.reverse();
+    }
+    Some(p)
+}
+
+/// Moves to Space `target` by swipes: the Spaces it passes, the current one first. `None`,
+/// with nothing posted, when it is current, not found, or the Mac has more than one display:
+/// a swipe acts on the display under the pointer, which may not be the one holding `target`.
+pub fn to_space(target: i64) -> Option<Vec<i64>> {
     let displays = server::displays();
     let [d] = displays.as_slice() else {
         return None;
     };
-    let (dir, steps) = plan(&d.ids(), d.current?, target)?;
-    jump(dir, steps).then_some(steps)
+    let current = d.current?;
+    let ids = d.ids();
+    let (dir, steps) = plan(&ids, current, target)?;
+    let passed = path(&ids, current, target)?;
+    jump(dir, steps).then_some(passed)
 }
 
 /// Swipes `steps` Spaces in `dir` on the display under the pointer. Every event is built
@@ -269,6 +283,15 @@ mod tests {
         assert_eq!(plan(&s, 20, 99), None);
         assert_eq!(plan(&s, 99, 20), None);
         assert_eq!(plan(&[], 1, 2), None);
+    }
+
+    #[test]
+    fn path_runs_from_current_to_target() {
+        let s = [10, 20, 30, 40];
+        assert_eq!(path(&s, 10, 30), Some(vec![10, 20, 30]));
+        assert_eq!(path(&s, 40, 20), Some(vec![40, 30, 20]));
+        assert_eq!(path(&s, 20, 20), Some(vec![20]));
+        assert_eq!(path(&s, 20, 99), None);
     }
 
     #[test]

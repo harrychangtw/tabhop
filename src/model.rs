@@ -107,6 +107,11 @@ impl Model {
             .collect()
     }
 
+    /// Whether the model lists window `wid`.
+    pub fn knows(&self, wid: u32) -> bool {
+        self.wins.contains_key(&wid)
+    }
+
     /// Marks a window as just focused (by Flit, before the app's own event arrives).
     pub fn touch(&mut self, wid: u32) {
         if self.wins.contains_key(&wid) {
@@ -316,7 +321,8 @@ impl Model {
     }
 }
 
-fn frontmost_pid() -> Option<i32> {
+/// The pid of the frontmost app, if any.
+pub fn frontmost_pid() -> Option<i32> {
     objc2_app_kit::NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map(|a| a.processIdentifier())

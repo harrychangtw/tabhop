@@ -4,7 +4,7 @@
 use crate::ax;
 use crate::keys::Command;
 use crate::landing::{Chosen, Filter, Focus, Landing};
-use crate::model::Model;
+use crate::model::{self, Model};
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
 use crate::panel::Panel;
@@ -291,12 +291,13 @@ impl State {
             .landing
             .can_swipe(Instant::now())
             .then(|| windows::swipe_to_space(&w));
-        let Some((space, steps)) = swipe.flatten() else {
+        let Some(path) = swipe.flatten() else {
             windows::focus(&w);
             return;
         };
-        let id = self.landing.started(chosen(&w), space);
-        after(SWIPE_TIMEOUT * steps as u32, move || {
+        let steps = path.len().saturating_sub(1).max(1) as u32;
+        let id = self.landing.started(chosen(&w), path);
+        after(SWIPE_TIMEOUT * steps, move || {
             STATE.with_borrow_mut(|s| {
                 if let Some(st) = s.as_mut() {
                     st.swipe_timed_out(id);
@@ -337,16 +338,25 @@ impl State {
             Event::Activated(pid) => (Some(*pid), true),
             Event::FocusChanged(pid) => (Some(*pid), false),
             Event::SpaceChanged if self.landing.in_flight() => {
-                // The model's frontmost app is the Dock's pick, not the user's.
-                if self.landing.target().is_some_and(server::is_current)
-                    && let Some(w) = self.landing.landed(now)
-                {
-                    self.landed(w);
+                if self.landing.target().is_some_and(server::is_current) {
+                    // The model's frontmost app is the Dock's pick, not the user's.
+                    if let Some(w) = self.landing.landed(now) {
+                        self.landed(w);
+                    }
+                } else if !self.landing.path().iter().any(|&sp| server::is_current(sp)) {
+                    // Off the swipe's way: the user went elsewhere.
+                    self.landing.cancel();
+                    self.model.apply(e);
                 }
                 return;
             }
+            // A late or repeated notice of the Space just landed on: the front app it
+            // names may be the Dock's pick.
+            Event::SpaceChanged if self.landing.settled_on().is_some_and(server::is_current) => {
+                (model::frontmost_pid(), true)
+            }
             Event::SpaceChanged => {
-                // Not a landing: the user moved, so nothing of the last choice is undone.
+                // The user moved, so nothing of the last choice is undone.
                 self.landing.clear_settle();
                 return self.model.apply(e);
             }
@@ -354,12 +364,11 @@ impl State {
         };
         let wid = self
             .landing
-            .settling()
-            .then(|| {
-                pid.and_then(ax::focused_window)
-                    .and_then(|el| ax::window_id(&el))
-            })
-            .flatten();
+            .settled_on()
+            .and(pid)
+            .and_then(ax::focused_window)
+            .and_then(|el| ax::window_id(&el))
+            .filter(|&w| self.model.knows(w));
         let f = Focus {
             pid,
             wid,
