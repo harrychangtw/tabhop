@@ -1,122 +1,184 @@
-# Flit
+# Tabhop
 
-A light Cmd+Tab window switcher for macOS, in Rust. It lists windows, not apps: every window on
-every Space, most recently used first, each with a thumbnail, its app icon and title. Without
-the Screen Recording permission it is a plain list of icons and titles. Working name.
+A light Cmd+Tab for macOS that switches windows, not apps. It lists every window on every Space,
+most recently used first, each with a thumbnail, its app icon and its title. Written in Rust.
 
-## Build
+
+- **A quick tap** switches to the previous window without showing anything. Hold Cmd to see the panel.
+- **Windows on other Spaces** open without macOS's slide.
+- **Zen Browser tabs** are one arrow key away.
+- **Nothing polls while it is closed,** and no window is captured in the background.
+
+## Numbers
+
+Measured on an Apple M5 Max with macOS 27.3, on AC power, with thumbnails on unless noted. These
+are times and CPU time, not energy.
+
+| What | Result | How |
+| --- | --- | --- |
+| CPU while idle | about 0.003% of one core, 0 idle wakeups | one 10-minute sample of the process's own counters |
+| CPU per opening | about 0.1 s | 20 openings with 7 windows, keys posted by a script; the system's capture service and WindowServer not counted |
+| Tab to panel on screen | about 118 ms, of which 100 ms is the deliberate hold | median of the same kind of run, 20 openings, seen from outside the app |
+| Last thumbnail in place | about 110 ms after Tab | `tabhop bench` with 15 windows, middle of three runs of 10 |
+| Memory | 19 MB idle, 30 MB at most | footprint over the CPU runs above |
+| Switch to a window on another Space | 31 to 38 ms, against 383 to 395 ms with macOS's slide | medians of 10 each way between two Spaces, before thumbnails were added |
+| Right arrow to Zen's tabs listed | 28 ms | median of 11 tries by hand, 2 or 3 tabs |
+
+## Install
+
+There is no download yet; build it from source. You need the Xcode command line tools
+(`xcode-select --install`) and [Rust](https://rustup.rs) 1.88 or later.
 
 ```sh
-./bundle.sh          # builds target/Flit.app
+git clone https://github.com/harrychangtw/tabhop.git
+cd tabhop
+./bundle.sh
+ditto target/Tabhop.app /Applications/Tabhop.app
+open /Applications/Tabhop.app
 ```
 
-Needs Rust (`cargo`). If Homebrew's rustup is keg-only: `export PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
+It is built for macOS 14 and later, and has only been tested on macOS 27.3 on Apple silicon.
 
-`bundle.sh` signs the app with a certificate named "Flit Local Dev" when the login keychain has
-one, so macOS keeps the permission grant across rebuilds. Without it the app is signed ad hoc and
-macOS asks again after every build. To make the certificate once: create a self-signed
-certificate with the Code Signing extended key usage (Keychain Access > Certificate Assistant >
-Create a Certificate, type "Code Signing") named `Flit Local Dev`.
+### Keep permissions across rebuilds
 
-## Run and grant access
+macOS ties an app's permissions to its signature. By default `bundle.sh` signs ad hoc, so macOS
+asks again after every build. To avoid that, make a certificate once:
+
+1. Open Keychain Access and choose Keychain Access > Certificate Assistant > Create a Certificate.
+2. Name it, for example, `Tabhop Local`, with identity type Self-Signed Root and certificate type
+   Code Signing.
+3. Build with its name:
 
 ```sh
-open target/Flit.app
+TABHOP_SIGN_ID="Tabhop Local" ./bundle.sh
 ```
 
-Flit lives in the menu bar (a stack of rectangles) and has no Dock icon. On first run macOS asks
-for permission to control other apps. On macOS 27.3 that grant is under System Settings >
-Privacy & Security > **System & App Protection Override** (earlier versions: Accessibility).
-Switch on Flit; it starts by itself once the grant applies.
+To update, quit Tabhop, delete `/Applications/Tabhop.app`, and run the last two lines of the
+install again.
 
-Thumbnails need a second, optional grant: System Settings > Privacy & Security > **Screen &
-System Audio Recording**, add Flit and switch it on, then quit and reopen Flit. Flit never asks
-for it; without it the panel is a list.
+## Permissions
+
+**Accessibility, required.** Tabhop reads window titles and brings windows forward with it. macOS
+asks on the first start. On macOS 27.3 the switch is in System Settings > Privacy & Security >
+**System & App Protection Override**; on earlier versions it is under **Accessibility**. Turn on
+Tabhop there, and it starts working by itself.
+
+**Screen Recording, optional.** This is for thumbnails only. Tabhop never asks for it: add it
+yourself in System Settings > Privacy & Security > **Screen & System Audio Recording**, then quit
+and reopen Tabhop. macOS may then ask whether Tabhop can bypass its private window picker; that is
+the same access. Without Screen Recording the panel is a plain list of icons and titles, and
+everything else works.
+
+Tabhop makes no network connections.
 
 ## Use
 
-| Keys | What |
+| Keys | What they do |
 | --- | --- |
-| Cmd+Tab | open, then next window |
-| Cmd+Shift+Tab | previous window |
-| Left, Right | move the selection by one |
-| Up, Down | move by a row of tiles (by one in the list) |
-| Right on a Zen window | list its tabs instead (Left goes back to the windows) |
-| release Cmd, or Return | switch to the selected window |
-| Esc | close without switching |
-| M | minimise the selected window (it stays minimised when you let go) |
-| Q | quit the selected window's app |
+| Cmd+Tab | Open the panel, then move to the next window |
+| Cmd+Shift+Tab | Move to the previous window |
+| Left, Right | Move by one |
+| Up, Down | Move by a row of tiles, or by one in the list |
+| Right on a Zen window | List its tabs; Left goes back to the windows |
+| Release Cmd, or Return | Switch to the selected window |
+| Esc | Close without switching |
+| M | Minimise the selected window |
+| Q | Quit the selected window's app |
 
-M and Q are key positions on a US layout, as the other shortcuts are.
+The panel opens on the screen under the pointer. Minimised windows and the windows of hidden apps
+come last. A window you minimise with M stays minimised when you let go of Cmd.
 
-In a Zen window's tab list, releasing Cmd (or Return) shows the selected tab and brings the
-window forward; Esc closes without switching; M and Q do nothing. The list leaves out Zen's
-essentials (the pinned icons above every workspace). Each tab shows its favicon, taken from
-Zen's session file (`sessionstore-backups/recovery.jsonlz4` in the newest profile), which Flit
-reads only when a tab list opens and the file has changed; the titles show first and the
-icons a moment later. A tab opened in the last few seconds may show Zen's icon until Zen saves
-its session again. The tabs are read when you
-press the right arrow, never before. Zen shows its tabs to Accessibility only while its sidebar
-is on screen, so in compact mode the panel says the tabs are hidden and keeps the window list.
-The tabs are always a list, also when the windows are tiles. On any other window, or a Zen
-window just minimised with M, the right arrow moves the selection; holding it down keeps moving
-and never opens a tab list. Tab moves past a Zen window.
+### Zen tabs
 
-A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
-100 ms before it shows, on the screen under the pointer. Minimised windows and hidden apps' windows are listed last.
+Press Right on a [Zen Browser](https://zen-browser.app) window to list its tabs, then release Cmd
+or press Return to go to one. Titles appear first and favicons a moment later. Zen's essentials,
+the pinned icons above every workspace, are left out.
 
-Switching to a window on another Space skips macOS's slide: Flit posts a synthetic trackpad
-swipe that the Dock completes at once (about 40 ms instead of 390 ms), then brings the window
-forward. Every other animation is unchanged, and no setting or SIP change is needed. This is
-done only on a Mac with one display, since a swipe acts on the display under the pointer; with
-more displays Flit falls back to the normal slide.
+- **Compact mode:** Zen shows its tabs to other apps only while its sidebar is on screen. With the
+  sidebar hidden, the panel says so and keeps the window list.
+- **Favicons** come from the session file that Zen saves in its profile folder
+  (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and the
+  file has changed. That file holds your open tabs; Tabhop keeps only the icons, in memory. A
+  tab opened in the last few seconds may show Zen's own icon.
 
-## Quit
+### Start at login and quit
 
-Menu-bar icon > Quit Flit. The keyboard hook lives only in Flit's process, so the system Cmd+Tab
-comes back the moment Flit stops, even if it crashes.
+Click the stack of rectangles in the menu bar.
 
-## Debugging
+- **Start at login** is ticked when macOS will start Tabhop. A dash means it was switched off in
+  System Settings > General > Login Items; choosing it then opens that page. Move Tabhop to
+  `/Applications` before you turn this on.
+- **Quit Tabhop** gives Cmd+Tab back to macOS at once. So does a crash: the keyboard hook lives
+  only in Tabhop's process.
+
+## Known limits
+
+- Instant Space switching works with one display. With more, the normal slide is used.
+- M and Q are the keys in those places on a US keyboard, whatever your layout.
+- At most 24 windows show at once; the panel scrolls to the rest.
+- Tab lists work in Zen only, not in other browsers.
+- Thumbnails and Space switching use private macOS calls, which a macOS update can break. If the
+  capture call goes away, Tabhop uses ScreenCaptureKit, which cannot see windows on other Spaces.
+
+## How it works
+
+The keyboard hook runs on its own thread and passes commands to the main thread, which owns
+everything else. App and window events keep an up-to-date list, so opening the panel does not
+search for windows.
+
+| Where | What |
+| --- | --- |
+| `src/tap.rs`, `src/keys.rs` | The keyboard hook, and the state machine that turns keys into commands |
+| `src/app.rs` | The running app: takes commands and events, drives the panel |
+| `src/observe.rs`, `src/model.rs`, `src/mru.rs` | App and window events, the live window list, and its order |
+| `src/windows.rs`, `src/ax.rs`, `src/server.rs` | Finding and focusing windows through Accessibility and the window server |
+| `src/panel.rs`, `src/menu.rs` | The panel and the menu-bar item |
+| `src/thumbs.rs` | One capture per window, started when Tab is pressed, four at a time, dropped when the panel closes |
+| `src/swipe.rs`, `src/landing.rs` | Reaching another Space with a synthetic trackpad swipe that the Dock completes at once |
+| `src/tabs.rs`, `src/favicons.rs` | Zen's tabs and their icons |
+| `src/ffi.rs` | C declarations |
+
+Zen exposes its tabs only while a client sets `AXEnhancedUserInterface` on it. Tabhop sets it when
+a tab list opens and clears it when the list closes or Tabhop quits.
+
+### Develop
 
 ```sh
-target/Flit.app/Contents/MacOS/flit list            # every window, titles shown as lengths
-target/Flit.app/Contents/MacOS/flit list --titles   # with titles
-target/Flit.app/Contents/MacOS/flit focus WID       # bring one window forward, timing any Space change
-target/Flit.app/Contents/MacOS/flit focus WID --plain   # the same with macOS's slide
-target/Flit.app/Contents/MacOS/flit space-jump N    # swipe to Space N (as `list` numbers them)
-target/Flit.app/Contents/MacOS/flit tabs WID        # a Zen window's tabs, titles as lengths
-target/Flit.app/Contents/MacOS/flit tabs WID --titles
-target/Flit.app/Contents/MacOS/flit tab WID N       # show tab N and bring the window forward
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-`tabs` and `tab` read and show a Zen window's tabs from the command line. Zen shows its tabs to
-Accessibility only while a client has `AXEnhancedUserInterface` set on it, so Flit sets it for
-the read and clears it after; in the switcher it stays set while the tab list is open, and is
-cleared when the list closes, when Flit quits, and on SIGINT or SIGTERM. Tabs in a hidden
-sidebar (Zen's compact mode) are not readable.
+The app also has commands for looking at what it sees. Run them through the bundle, so they use
+Tabhop's permissions:
 
-Run from a terminal, these need the terminal itself to have the grant; through the app bundle
-they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
-`FLIT_TRACE=1` prints a latency line per panel shown, and per tab list read, to stderr.
+```sh
+open -n -W --stdout "$(tty)" --stderr "$(tty)" target/Tabhop.app --args list
+```
 
-## Thumbnails
+| Command | What it does |
+| --- | --- |
+| `list [--titles]` | Every window with its id and Space; titles show as lengths unless asked for |
+| `focus WID [--plain]` | Bring a window forward and time the Space change; `--plain` uses macOS's slide |
+| `space-jump N` | Swipe to Space N, as `list` numbers them |
+| `tabs WID [--titles]` | A Zen window's tabs |
+| `tab WID N` | Show tab N of a Zen window and bring it forward |
+| `bench [N]` | Open the panel N times unseen (10 by default) and print how long it took |
+| `dummies N` | Open N plain windows, so `bench` has a known number to list |
 
-With Screen Recording granted, the panel is a centred grid of tiles: a thumbnail above the app
-icon and title. Each window is captured once when Cmd+Tab is pressed, four at a time, with
-SkyLight's private capture call, the only one that returns minimised windows and windows on other
-Spaces; if a future macOS drops it, ScreenCaptureKit is used instead, which misses windows on
-other Spaces. A thumbnail fills its tile as it arrives, usually before the panel shows. Nothing
-is captured while the panel is closed, and the images are dropped when it closes.
+To print a line of timings for each opening, start it with `TABHOP_TRACE=1`:
 
-`flit bench [N]` opens the panel N times (10 by default) invisibly, without the keyboard hook,
-and prints the median and worst panel-ready and last-thumbnail times. `flit dummies N` opens N
-plain windows in a separate process, so the bench can reach a set window count. Run both
-through the app bundle, as above, so they use Flit's grants.
+```sh
+open -n --env TABHOP_TRACE=1 --stderr "$(tty)" target/Tabhop.app
+```
 
 ## Credits
 
-The remote-token sweep that reaches windows on other Spaces and the SkyLight focus records follow
-ztab (MIT, Dmitry Tsigelnik) and flick (MIT, George Nijo), which in turn follow AltTab's approach.
-No AltTab code is used. The instant Space switch follows InstantSpaceSwitcher (MIT, jurplel).
-The SkyLight capture call is declared as yabai (MIT) declares it. Their notices are in
-`THIRD_PARTY.md`.
+Finding windows on other Spaces and focusing them follow
+[ztab](https://github.com/dimazigel/ztab) and [flick](https://github.com/georgenijo/flick),
+which took the approach from AltTab; no AltTab code is used here. The instant Space switch follows
+[InstantSpaceSwitcher](https://github.com/jurplel/InstantSpaceSwitcher), and the capture call is
+declared as in [yabai](https://github.com/koekeishiya/yabai). All are MIT; their notices are in
+[THIRD_PARTY.md](THIRD_PARTY.md).
+
+## License
+
+[MIT](LICENSE)

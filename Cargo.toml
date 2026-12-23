@@ -2,6 +2,7 @@
 name = "tabhop"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A light Cmd+Tab window switcher for macOS"
 license = "MIT"
 publish = false
