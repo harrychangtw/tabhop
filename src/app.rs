@@ -77,6 +77,7 @@ pub struct OpenTimes {
     /// Last thumbnail handed to its tile.
     pub arrived: Option<f64>,
     pub images: usize,
+    /// Largest memory footprint seen while it was open.
     pub footprint_mb: f64,
 }
 
@@ -380,6 +381,7 @@ impl State {
             if let Some(o) = tr.opens.last_mut() {
                 o.ready = Some(waited + drawn);
                 o.shown = Some(ms(p.elapsed()));
+                o.footprint_mb = o.footprint_mb.max(footprint_mb());
             }
             eprintln!(
                 "trace t={:.3} rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2} footprint_mb={:.1}",
@@ -440,7 +442,7 @@ impl State {
             if let Some(o) = tr.opens.last_mut() {
                 o.arrived = Some(ms(last.duration_since(p)));
                 o.images = tr.thumb_images;
-                o.footprint_mb = footprint;
+                o.footprint_mb = o.footprint_mb.max(footprint);
             }
             eprintln!(
                 "thumbs t={:.3} rows={} images={} first_arrived_ms={:.2} last_arrived_ms={:.2} panel_shown_yet={} footprint_mb={footprint:.1}",
