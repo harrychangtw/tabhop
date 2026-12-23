@@ -207,7 +207,8 @@ pub struct Cf(pub CFTypeRef);
 impl Cf {
     /// Takes ownership of a +1 reference; `None` for null.
     pub fn new(ptr: CFTypeRef) -> Option<Cf> {
-        (!ptr.is_null()).then_some(Cf(ptr))
+        // Lazily: a `Cf` built from null would be released on drop.
+        (!ptr.is_null()).then(|| Cf(ptr))
     }
 
     /// Retains a borrowed reference.
