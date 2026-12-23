@@ -1,3 +1,68 @@
 # Flit
 
-A light Cmd+Tab window switcher for macOS, in Rust. Working name; nothing built yet.
+A light Cmd+Tab window switcher for macOS, in Rust. It lists windows, not apps: every window on
+every Space, most recently used first, each with its app icon and title. No thumbnails, so it
+needs no Screen Recording permission. Working name.
+
+## Build
+
+```sh
+./bundle.sh          # builds target/Flit.app
+```
+
+Needs Rust (`cargo`). If Homebrew's rustup is keg-only: `export PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
+
+`bundle.sh` signs the app with a certificate named "Flit Local Dev" when the login keychain has
+one, so macOS keeps the permission grant across rebuilds. Without it the app is signed ad hoc and
+macOS asks again after every build. To make the certificate once: create a self-signed
+certificate with the Code Signing extended key usage (Keychain Access > Certificate Assistant >
+Create a Certificate, type "Code Signing") named `Flit Local Dev`.
+
+## Run and grant access
+
+```sh
+open target/Flit.app
+```
+
+Flit lives in the menu bar (a stack of rectangles) and has no Dock icon. On first run macOS asks
+for permission to control other apps. On macOS 27.3 that grant is under System Settings >
+Privacy & Security > **System & App Protection Override** (earlier versions: Accessibility).
+Switch on Flit; it starts by itself once the grant applies.
+
+## Use
+
+| Keys | What |
+| --- | --- |
+| Cmd+Tab | open, then next window |
+| Cmd+Shift+Tab | previous window |
+| arrows | move the selection |
+| release Cmd, or Return | switch to the selected window |
+| Esc | close without switching |
+| M | minimise the selected window |
+| Q | quit the selected window's app |
+
+A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
+100 ms before it shows. Minimised windows and hidden apps' windows are listed last.
+
+## Quit
+
+Menu-bar icon > Quit Flit. The keyboard hook lives only in Flit's process, so the system Cmd+Tab
+comes back the moment Flit stops, even if it crashes.
+
+## Debugging
+
+```sh
+target/Flit.app/Contents/MacOS/flit list            # every window, titles shown as lengths
+target/Flit.app/Contents/MacOS/flit list --titles   # with titles
+target/Flit.app/Contents/MacOS/flit focus WID       # bring one window forward
+```
+
+Run from a terminal, these need the terminal itself to have the grant; through the app bundle
+they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
+`FLIT_TRACE=1` prints a latency line per panel shown to stderr.
+
+## Credits
+
+The remote-token sweep that reaches windows on other Spaces and the SkyLight focus records follow
+ztab (MIT, Dmitry Tsigelnik) and flick (MIT, George Nijo), which in turn follow AltTab's approach.
+No AltTab code is used.
