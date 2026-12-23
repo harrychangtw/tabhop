@@ -36,12 +36,19 @@ Switch on Flit; it starts by itself once the grant applies.
 | Cmd+Tab | open, then next window |
 | Cmd+Shift+Tab | previous window |
 | arrows | move the selection |
+| right arrow on a Zen window | list its tabs instead (left arrow goes back) |
 | release Cmd, or Return | switch to the selected window |
 | Esc | close without switching |
 | M | minimise the selected window (it stays minimised when you let go) |
 | Q | quit the selected window's app |
 
 M and Q are key positions on a US layout, as the other shortcuts are.
+
+In a Zen window's tab list, releasing Cmd (or Return) shows the selected tab and brings the
+window forward; Esc closes without switching; M and Q do nothing. The tabs are read when you
+press the right arrow, never before. Zen shows its tabs to Accessibility only while its sidebar
+is on screen, so in compact mode the panel says the tabs are hidden and keeps the window list.
+On any other window the right arrow moves the selection, as before.
 
 A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
 100 ms before it shows, on the screen under the pointer. Minimised windows and hidden apps' windows are listed last.
@@ -62,14 +69,15 @@ target/Flit.app/Contents/MacOS/flit tabs WID --titles
 target/Flit.app/Contents/MacOS/flit tab WID N       # show tab N and bring the window forward
 ```
 
-`tabs` and `tab` are a spike for browser tabs in the switcher, tried on Zen only. Zen shows its
-tabs to Accessibility only while a client has `AXEnhancedUserInterface` set on it, so Flit sets
-it for the read and clears it after. Tabs in a hidden sidebar (Zen's compact mode) are not
-readable.
+`tabs` and `tab` read and show a Zen window's tabs from the command line. Zen shows its tabs to
+Accessibility only while a client has `AXEnhancedUserInterface` set on it, so Flit sets it for
+the read and clears it after; in the switcher it stays set while the tab list is open, and is
+cleared when the list closes, when Flit quits, and on SIGINT or SIGTERM. Tabs in a hidden
+sidebar (Zen's compact mode) are not readable.
 
 Run from a terminal, these need the terminal itself to have the grant; through the app bundle
 they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
-`FLIT_TRACE=1` prints a latency line per panel shown to stderr.
+`FLIT_TRACE=1` prints a latency line per panel shown, and per tab list read, to stderr.
 
 ## Credits
 
