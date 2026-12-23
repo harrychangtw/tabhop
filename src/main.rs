@@ -6,6 +6,7 @@ mod favicons;
 mod ffi;
 mod keys;
 mod landing;
+mod menu;
 mod model;
 mod mru;
 mod observe;

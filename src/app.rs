@@ -5,6 +5,7 @@ use crate::ax;
 use crate::favicons;
 use crate::keys::Command;
 use crate::landing::Landing;
+use crate::menu::Menu;
 use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
@@ -21,10 +22,9 @@ use dispatch2::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, MainThreadMarker, sel};
+use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification, NSImage,
-    NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{
@@ -157,7 +157,7 @@ pub fn run() {
     let mtm = MainThreadMarker::new().expect("Tabhop must start on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let _status = status_item(mtm);
+    let _menu = Menu::new(mtm);
     if !ax::trusted() {
         ax::prompt_for_trust();
     }
@@ -910,31 +910,6 @@ fn off_main(f: impl FnOnce() + Send + 'static) -> bool {
 fn discard(v: TabView) {
     let tree = v.tree;
     off_main(move || drop(tree));
-}
-
-fn status_item(mtm: MainThreadMarker) -> Retained<NSStatusItem> {
-    let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-    if let Some(button) = item.button(mtm) {
-        match NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str("rectangle.stack"),
-            Some(&NSString::from_str("Tabhop")),
-        ) {
-            Some(img) => button.setImage(Some(&img)),
-            None => button.setTitle(&NSString::from_str("Tabhop")),
-        }
-    }
-    let menu = NSMenu::new(mtm);
-    let quit = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            mtm.alloc(),
-            &NSString::from_str("Quit Tabhop"),
-            Some(sel!(terminate:)),
-            &NSString::from_str("q"),
-        )
-    };
-    menu.addItem(&quit);
-    item.setMenu(Some(&menu));
-    item
 }
 
 #[cfg(test)]
