@@ -21,83 +21,123 @@ pub const BUILD_WAIT: Duration = Duration::from_millis(500);
 /// Pause between tries while the tree is being built.
 const RETRY_PAUSE: Duration = Duration::from_millis(5);
 
-/// Apps whose tree Flit switched on, with how many `FullTree`s hold each. Shared, so two
-/// holders of one app never clear it under each other, and `release` can clear it on exit.
-static HELD: Mutex<Vec<(i32, usize)>> = Mutex::new(Vec::new());
+/// An app whose tree Flit switched on.
+struct Held {
+    pid: i32,
+    /// `FullTree`s holding it.
+    count: usize,
+    /// Nodes under the window first read, from before the tree was switched on.
+    before: usize,
+}
+
+/// Apps whose tree Flit switched on. Shared, so two holders of one app never clear it
+/// under each other, and `release` can clear it on exit. AX calls on these apps are made
+/// under the lock, each bounded by `ax::TIMEOUT_S`.
+static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
 
 /// An app's full accessibility tree, kept on for as long as this lives. Left as it was if
 /// the app (or another client) already had it on: leaving it on slows window animations.
 pub struct FullTree {
     pid: i32,
     app: Cf,
-    /// Holds a count in `HELD`.
-    held: bool,
+    /// Holds a count in `HELD`, with the walk's node count from before it was switched on.
+    before: Option<usize>,
     /// This call switched it on, so the browser may still be building the tree.
     fresh: bool,
 }
 
 impl FullTree {
-    pub fn on(pid: i32) -> FullTree {
+    /// Switches the tree on, unless it is on already. `before` walks the window and counts
+    /// its nodes; it is called only just before switching on, as the baseline that shows
+    /// when the tree has been built.
+    pub fn on(pid: i32, before: impl FnOnce() -> usize) -> FullTree {
         let app = ax::app_element(pid);
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = held.iter_mut().find(|(p, _)| *p == pid) {
-            entry.1 += 1;
+        if let Some(h) = held.iter_mut().find(|h| h.pid == pid) {
+            h.count += 1;
             return FullTree {
                 pid,
                 app,
-                held: true,
+                before: Some(h.before),
                 fresh: false,
             };
         }
         // Only a clear "off" is switched on: a failed read may hide another client's setting.
         let fresh = enhanced_ui(&app) == Some(false);
+        let mut base = None;
         if fresh {
+            let n = before();
             // Gecko returns an error here yet applies the value.
             ax::set_bool(&app, ENHANCED_UI, true);
-            held.push((pid, 1));
+            held.push(Held {
+                pid,
+                count: 1,
+                before: n,
+            });
+            base = Some(n);
         }
         FullTree {
             pid,
             app,
-            held: fresh,
+            before: base,
             fresh,
         }
     }
 
-    /// Whether this switched the tree on, so the browser may still be building it.
+    /// Whether this switched the tree on.
     pub fn switched_on(&self) -> bool {
         self.fresh
     }
 
-    /// Whether another holder switched it on, which may still be waiting for it.
-    pub fn shared(&self) -> bool {
-        self.held && !self.fresh
+    /// The baseline node count if Flit switched the tree on, here or in another holder, so
+    /// the browser may still be building it; `None` if it was on already.
+    pub fn building_from(&self) -> Option<usize> {
+        self.before
     }
 }
 
 impl Drop for FullTree {
     fn drop(&mut self) {
-        if !self.held {
+        if self.before.is_none() {
             return;
         }
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(i) = held.iter().position(|(p, _)| *p == self.pid) else {
+        let Some(i) = held.iter().position(|h| h.pid == self.pid) else {
             return;
         };
-        held[i].1 -= 1;
-        if held[i].1 == 0 {
+        held[i].count -= 1;
+        if held[i].count == 0 {
             held.remove(i);
+            // Under the lock, so a new holder never sees the tree on just before this
+            // switches it off.
             switch_off(&self.app);
         }
     }
 }
 
+/// Longest `release` waits for a holder that is mid-call.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
+
 /// Switches off every tree Flit switched on. For exits that skip destructors: Quit,
-/// SIGINT, SIGTERM and a revoked grant (where macOS may refuse the call).
+/// SIGINT, SIGTERM and a revoked grant (where macOS may refuse the call). Gives up after
+/// `RELEASE_WAIT` if a holder is stuck on a hung app, so the exit is never held up long.
 pub fn release() {
-    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-    for (pid, _) in held.drain(..) {
-        switch_off(&ax::app_element(pid));
+    let start = Instant::now();
+    let mut held = loop {
+        match HELD.try_lock() {
+            Ok(h) => break h,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) if start.elapsed() < RELEASE_WAIT => {
+                std::thread::sleep(RETRY_PAUSE)
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                eprintln!("flit: an app's accessibility tree may be left on");
+                return;
+            }
+        }
+    };
+    for h in held.drain(..) {
+        switch_off(&ax::app_element(h.pid));
     }
 }
 
@@ -130,7 +170,7 @@ pub fn is_zen(pid: i32) -> bool {
 /// A read of a window's tabs.
 pub struct Read<N> {
     pub found: Found<N>,
-    /// Walks made, the first one before the tree was switched on included.
+    /// Walks made, the one before the tree was switched on included when there was one.
     pub walks: usize,
     /// The tree was built when the last walk ran, so no tabs means none are shown (Zen's
     /// compact mode hides the sidebar, and with it every tab).
@@ -141,24 +181,23 @@ pub struct Read<N> {
 /// while the returned `FullTree` lives, so the tabs can still be pressed.
 pub fn open(pid: i32, win: &Cf) -> (FullTree, Read<Cf>) {
     let walk = || find_tabs(win.clone());
-    let before = walk();
-    let tree = FullTree::on(pid);
-    let read = if tree.switched_on() || tree.shared() {
-        // A tree shared with another holder may still be building: its walk before is no
-        // baseline.
-        let before = if tree.switched_on() {
-            before.visited
-        } else {
-            0
-        };
-        settle(walk, before, BUILD_WAIT, RETRY_PAUSE, STEADY)
-    } else {
-        // Already on: the walk before was a full one.
-        let built = !before.tabs.is_empty() || before.groups > 0;
-        Read {
-            found: before,
-            walks: 1,
-            built,
+    let tree = FullTree::on(pid, || walk().visited);
+    let read = match tree.building_from() {
+        Some(before) => {
+            let mut read = settle(walk, before, BUILD_WAIT, RETRY_PAUSE, STEADY);
+            // `settle` counts the walk before; a shared tree had none here.
+            read.walks -= usize::from(!tree.switched_on());
+            read
+        }
+        None => {
+            // On already, so built: one walk is the answer.
+            let found = walk();
+            let built = !found.tabs.is_empty() || found.groups > 0;
+            Read {
+                found,
+                walks: 1,
+                built,
+            }
         }
     };
     (tree, read)

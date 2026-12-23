@@ -67,6 +67,9 @@ struct TabView {
     win: Window,
     tabs: Vec<TabRow>,
     sel: usize,
+    /// The selection was moved. Until then the shown tab is left as it is: it may be one
+    /// the list leaves out (an essential).
+    moved: bool,
     tree: FullTree,
 }
 
@@ -357,6 +360,7 @@ impl State {
     fn step(&mut self, d: i32) {
         if let Some(v) = self.tabs.as_mut() {
             v.sel = mru::step(v.sel, d, v.tabs.len());
+            v.moved = true;
             self.panel.select(&v.tabs, &self.names, v.sel);
             return;
         }
@@ -424,6 +428,7 @@ impl State {
             self.tabs = Some(TabView {
                 read: n,
                 sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
+                moved: false,
                 win: w,
                 tabs: out
                     .tabs
@@ -484,7 +489,7 @@ impl State {
         if let Some(v) = self.tabs.take() {
             self.model.touch(v.win.wid);
             self.close();
-            show_tab(v, self.generation);
+            show_tab(v);
             return;
         }
         // A window just minimised with M stays minimised.
@@ -545,28 +550,21 @@ impl State {
     }
 }
 
-/// Shows the chosen tab off the main thread (the browser may take a moment to report it
-/// shown), then brings the window forward unless the switcher opened again since the
-/// opening `g`, then switches the tree off.
-fn show_tab(v: TabView, g: u64) {
-    let TabView {
-        win,
-        tabs,
-        sel,
-        tree,
-        ..
-    } = v;
-    let tab = tabs.get(sel).map(|row| row.tab.el.clone());
+/// Brings the window forward at once, as for any window, then shows the chosen tab off
+/// the main thread (the browser may take a moment to report it shown) and switches the
+/// tree off. A list whose selection never moved leaves the shown tab as it is.
+fn show_tab(v: TabView) {
+    windows::focus(&v.win);
+    let tab = v
+        .tabs
+        .get(v.sel)
+        .filter(|_| v.moved)
+        .map(|row| row.tab.el.clone());
+    let tree = v.tree;
     off_main(move || {
         if let Some(tab) = tab {
             tabs::press(&tab);
         }
-        DispatchQueue::main().exec_async(move || {
-            let current = STATE.with_borrow(|s| s.as_ref().is_some_and(|st| st.generation == g));
-            if current {
-                windows::focus(&win);
-            }
-        });
         drop(tree);
     });
 }
