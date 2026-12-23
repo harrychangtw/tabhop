@@ -2,6 +2,7 @@
 //! events of `observe`. Main thread only.
 
 use crate::ax;
+use crate::ffi::Cf;
 use crate::mru::{self, Mru, Rank};
 use crate::observe::{AppObserver, Event};
 use crate::server;
@@ -23,6 +24,9 @@ pub struct Model {
     watched: HashSet<u32>,
     /// Windows whose title changed since it was last read; read when the switcher opens.
     stale_titles: HashSet<u32>,
+    /// Windows announced before they were ready to read; tried again when the switcher
+    /// opens.
+    unready: Vec<(i32, Cf)>,
     mru: Mru,
 }
 
@@ -57,6 +61,15 @@ impl Model {
             .collect();
         for wid in gone {
             self.forget(wid);
+        }
+        // A window still unreadable now is a sheet or panel, not one to list: drop it.
+        for (pid, el) in std::mem::take(&mut self.unready) {
+            if self.apps.contains_key(&pid)
+                && let Some(w) = windows::read_window(pid, el)
+                && !self.wins.contains_key(&w.wid)
+            {
+                self.insert(w);
+            }
         }
         for wid in std::mem::take(&mut self.stale_titles) {
             if let Some(w) = self.wins.get_mut(&wid) {
@@ -93,10 +106,12 @@ impl Model {
     }
 
     /// Tries again to observe an app that was not ready for Accessibility, and reads its
-    /// windows once that works: an app launched in the background would otherwise go
-    /// unnoticed until it activates.
+    /// windows if it is still unobserved or just became observed: without an observer
+    /// nothing else would notice them. Runs after launch and on activation only.
     pub fn retry(&mut self, pid: i32) {
-        if self.observe(pid) {
+        let unobserved = self.apps.get(&pid).is_some_and(|a| a.observer.is_none());
+        if unobserved {
+            self.observe(pid);
             self.read_windows_of(pid);
         }
     }
@@ -144,11 +159,10 @@ impl Model {
                     self.focus_changed(pid);
                 }
             }
-            Event::WindowCreated(pid, el) => {
-                if let Some(w) = windows::read_window(pid, el) {
-                    self.insert(w);
-                }
-            }
+            Event::WindowCreated(pid, el) => match windows::read_window(pid, el.clone()) {
+                Some(w) => self.insert(w),
+                None => self.unready.push((pid, el)),
+            },
             Event::WindowGone(wid) => self.forget(wid),
             // Background apps change their focused window too (a closed dialog); only the
             // frontmost app's focus is the user's.

@@ -74,12 +74,6 @@ impl Switch {
         self.open
     }
 
-    /// Closes the switcher from the app's side (nothing left to list). Held keys keep
-    /// their swallowed key-ups.
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-
     pub fn feed(&mut self, input: Input) -> Verdict {
         match input {
             Input::Down {
@@ -404,16 +398,5 @@ mod tests {
             }
         );
         assert!(!s.is_open());
-    }
-
-    #[test]
-    fn closing_from_the_app_keeps_held_key_ups() {
-        let mut s = Switch::default();
-        s.feed(down(KEY_TAB, true, false));
-        s.feed(down(KEY_Q, true, false));
-        s.close();
-        assert!(!s.is_open());
-        assert_eq!(s.feed(Input::Up { key: KEY_Q }), eat(None));
-        assert_eq!(s.feed(flags(false)), PASS);
     }
 }

@@ -110,7 +110,7 @@ fn watch_trust() {
     let center = NSDistributedNotificationCenter::defaultCenter();
     // A new grant takes a moment to apply, so check a few times; each check is idempotent.
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-        for ms in [300, 1000, 3000] {
+        for ms in [300, 1000, 3000, 10_000, 30_000] {
             after(Duration::from_millis(ms), ensure_started);
         }
     });
@@ -226,7 +226,7 @@ impl State {
     }
 
     fn show(&mut self, g: u64) {
-        if !self.open || g != self.generation || self.panel.visible {
+        if !self.open || g != self.generation || self.items.is_empty() {
             return;
         }
         let t = Instant::now();
@@ -276,8 +276,9 @@ impl State {
         windows::quit_app(pid);
         self.items.retain(|w| w.pid != pid);
         if self.items.is_empty() {
-            tap::close();
-            self.close();
+            // Nothing left to show. The switcher stays open until Cmd is released, as the
+            // tap sees it, so both sides close together.
+            self.panel.hide();
             return;
         }
         self.sel = self.sel.min(self.items.len() - 1);
