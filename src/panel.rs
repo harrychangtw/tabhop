@@ -24,7 +24,7 @@ const ICON: f64 = 32.0;
 const FONT: f64 = 14.0;
 /// Narrowest panel with a note, so one tile's width does not cut its text.
 const NOTE_W: f64 = 300.0;
-/// The most of the screen's height the panel takes.
+/// The most of the screen's height the rows take.
 const MAX_H: f64 = 0.8;
 /// Tiles with thumbnails on: the box, and the thumbnail and icon inside it.
 const TILE_W: f64 = 220.0;
@@ -263,16 +263,17 @@ impl Panel {
         sel: usize,
         note: Option<&str>,
     ) {
-        let note_h = if note.is_some() { ROW_H } else { 0.0 };
-        let Some(area) = self.lay_out(items.len(), E::TILED, note_h) else {
+        let Some(area) = self.lay_out(items.len(), E::TILED) else {
             return;
         };
         self.shown = items.len().min(self.grid.cap);
         self.first = mru::first_visible_in_rows(sel, items.len(), self.grid.cap, 0, self.grid.cols);
         let (mut w, mut h) = self.grid.size(self.tile);
         if note.is_some() {
+            // Below the grid, in the height it leaves free: the grid keeps its shape, so Up
+            // and Down move as they do without the note.
             w = w.max(NOTE_W);
-            h += note_h;
+            h += ROW_H;
         }
         self.size = (w, h);
         let x = area.origin.x + (area.size.width - w) / 2.0;
@@ -359,12 +360,12 @@ impl Panel {
     /// Lays the grid out for `n` windows. Called at the press, so Up and Down before the
     /// panel shows move by the columns it will have.
     pub fn fit(&mut self, n: usize) {
-        self.lay_out(n, Window::TILED, 0.0);
+        self.lay_out(n, Window::TILED);
     }
 
-    /// Lays out `n` cells, as tiles if `tiled` and thumbnails are on, leaving `note_h` free
-    /// under them. Returns the visible area of the screen under the mouse.
-    fn lay_out(&mut self, n: usize, tiled: bool, note_h: f64) -> Option<NSRect> {
+    /// Lays out `n` cells, as tiles if `tiled` and thumbnails are on. Returns the visible
+    /// area of the screen under the mouse.
+    fn lay_out(&mut self, n: usize, tiled: bool) -> Option<NSRect> {
         let area = screen_under_mouse(self.mtm)?.visibleFrame();
         let tiled = tiled && self.tiles;
         if tiled != self.tiled {
@@ -374,7 +375,7 @@ impl Panel {
                 row.arrange(tiled);
             }
         }
-        let room = (area.size.width, area.size.height - note_h / MAX_H);
+        let room = (area.size.width, area.size.height);
         self.grid = Grid::fit(n, self.tile, room, tiled);
         Some(area)
     }
