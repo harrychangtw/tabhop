@@ -57,6 +57,12 @@ pub fn listed_app(app: &NSRunningApplication) -> Option<App> {
     is_listed(app).then(|| App::of(app))
 }
 
+/// The app with this pid, if Flit lists its windows.
+pub fn app_by_pid(pid: i32) -> Option<App> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    listed_app(&app)
+}
+
 /// Every regular app but Flit itself. Main thread.
 pub fn regular_apps() -> Vec<App> {
     NSWorkspace::sharedWorkspace()

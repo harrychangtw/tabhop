@@ -32,6 +32,7 @@ fn input_of(ty: u32, event: CGEventRef) -> Option<Input> {
             key: key(),
             cmd: cmd_held(flags),
             shift: flags & kCGEventFlagMaskShift != 0,
+            repeat: unsafe { CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) } != 0,
         }),
         kCGEventKeyUp => Some(Input::Up { key: key() }),
         kCGEventFlagsChanged => Some(Input::Flags {
@@ -70,6 +71,11 @@ extern "C" fn on_event(_: *mut c_void, ty: u32, event: CGEventRef, _: *mut c_voi
         Some(input) if feed(input, at) => std::ptr::null_mut(),
         _ => event,
     }
+}
+
+/// Whether the tap is installed.
+pub fn running() -> bool {
+    !TAP.load(Ordering::SeqCst).is_null()
 }
 
 /// Installs the tap on its own thread, so a busy main thread never delays typing.

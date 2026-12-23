@@ -25,6 +25,7 @@ pub const kCGEventFlagsChanged: u32 = 12;
 pub const kCGEventTapDisabledByTimeout: u32 = 0xFFFF_FFFE;
 pub const kCGEventTapDisabledByUserInput: u32 = 0xFFFF_FFFF;
 pub const kCGKeyboardEventKeycode: u32 = 9;
+pub const kCGKeyboardEventAutorepeat: u32 = 8;
 pub const kCGEventSourceStateCombinedSessionState: i32 = 0;
 
 pub const kCGEventFlagMaskShift: u64 = 0x0002_0000;

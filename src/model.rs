@@ -8,16 +8,25 @@ use crate::server;
 use crate::windows::{self, App, Window};
 use std::collections::{HashMap, HashSet};
 
+/// How many times an app that refuses an observer is read again before Flit gives up on it.
+const MAX_ATTEMPTS: u8 = 3;
+
 struct AppState {
     app: App,
-    /// `None` until the app answers Accessibility; retried when it activates.
+    /// `None` until the app answers Accessibility; retried after launch and when it activates.
     observer: Option<AppObserver>,
+    /// Failed observer attempts so far.
+    attempts: u8,
 }
 
 #[derive(Default)]
 pub struct Model {
     apps: HashMap<i32, AppState>,
     wins: HashMap<u32, Window>,
+    /// Windows whose title, minimising and closing are observed.
+    watched: HashSet<u32>,
+    /// Windows whose title changed since it was last read; read when the switcher opens.
+    stale_titles: HashSet<u32>,
     mru: Mru,
 }
 
@@ -53,6 +62,11 @@ impl Model {
         for wid in gone {
             self.forget(wid);
         }
+        for wid in std::mem::take(&mut self.stale_titles) {
+            if let Some(w) = self.wins.get_mut(&wid) {
+                w.title = ax::attr_string(&w.el, "AXTitle").unwrap_or_default();
+            }
+        }
         let ranks: Vec<Rank> = self
             .wins
             .values()
@@ -82,6 +96,19 @@ impl Model {
         }
     }
 
+    /// Reads an app's windows again if it has no observer yet: an app launched in the
+    /// background is not ready for Accessibility at launch, and nothing else would notice
+    /// its windows until it activates.
+    pub fn retry(&mut self, pid: i32) {
+        if self
+            .apps
+            .get(&pid)
+            .is_some_and(|a| a.observer.is_none() && a.attempts < MAX_ATTEMPTS)
+        {
+            self.add_windows_of(pid);
+        }
+    }
+
     pub fn apply(&mut self, e: Event) {
         match e {
             Event::Launched(app) => {
@@ -102,8 +129,14 @@ impl Model {
                 }
             }
             Event::Activated(pid) => {
-                if self.apps.get(&pid).is_some_and(|a| a.observer.is_none()) {
-                    self.add_windows_of(pid);
+                if !self.apps.contains_key(&pid) {
+                    // An app that turned into a regular one after launch.
+                    if let Some(app) = windows::app_by_pid(pid) {
+                        self.track(app);
+                        self.add_windows_of(pid);
+                    }
+                } else {
+                    self.retry(pid);
                 }
                 self.focus_changed(pid);
             }
@@ -123,10 +156,16 @@ impl Model {
                 }
             }
             Event::WindowGone(wid) => self.forget(wid),
-            Event::FocusChanged(pid) => self.focus_changed(pid),
-            Event::TitleChanged(wid, el) => {
-                if let Some(w) = self.wins.get_mut(&wid) {
-                    w.title = ax::attr_string(&el, "AXTitle").unwrap_or_default();
+            // Background apps change their focused window too (a closed dialog); only the
+            // frontmost app's focus is the user's.
+            Event::FocusChanged(pid) => {
+                if frontmost_pid() == Some(pid) {
+                    self.focus_changed(pid);
+                }
+            }
+            Event::TitleChanged(wid) => {
+                if self.wins.contains_key(&wid) {
+                    self.stale_titles.insert(wid);
                 }
             }
             Event::Minimized(wid, minimized) => {
@@ -143,19 +182,39 @@ impl Model {
             pid,
             AppState {
                 app,
-                observer: AppObserver::new(pid),
+                observer: None,
+                attempts: 0,
             },
         );
+        self.observe(pid);
+    }
+
+    /// Starts observing app `pid` if not yet, and watches its windows already known.
+    fn observe(&mut self, pid: i32) {
+        let Some(state) = self.apps.get_mut(&pid) else {
+            return;
+        };
+        if state.observer.is_some() {
+            return;
+        }
+        state.observer = AppObserver::new(pid);
+        let Some(obs) = state.observer.as_ref() else {
+            state.attempts += 1;
+            return;
+        };
+        for w in self.wins.values().filter(|w| w.pid == pid) {
+            if self.watched.insert(w.wid) {
+                obs.watch(w.wid, &w.el);
+            }
+        }
     }
 
     /// Re-reads one app's windows (all Spaces) and starts observing it if not yet.
     fn add_windows_of(&mut self, pid: i32) {
-        let Some(state) = self.apps.get_mut(&pid) else {
+        if !self.apps.contains_key(&pid) {
             return;
-        };
-        if state.observer.is_none() {
-            state.observer = AppObserver::new(pid);
         }
+        self.observe(pid);
         let elsewhere: HashSet<u32> = server::cg_windows()
             .into_iter()
             .filter(|w| w.pid == pid && !w.onscreen && !server::spaces_of(w.wid).is_empty())
@@ -168,7 +227,7 @@ impl Model {
 
     fn insert(&mut self, w: Window) {
         if let Some(obs) = self.apps.get(&w.pid).and_then(|a| a.observer.as_ref())
-            && !self.wins.contains_key(&w.wid)
+            && self.watched.insert(w.wid)
         {
             obs.watch(w.wid, &w.el);
         }
@@ -178,6 +237,8 @@ impl Model {
 
     fn forget(&mut self, wid: u32) {
         self.wins.remove(&wid);
+        self.watched.remove(&wid);
+        self.stale_titles.remove(&wid);
         self.mru.remove(wid);
     }
 

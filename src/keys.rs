@@ -18,6 +18,8 @@ pub enum Input {
         key: u16,
         cmd: bool,
         shift: bool,
+        /// An autorepeat of a key already held down.
+        repeat: bool,
     },
     Up {
         key: u16,
@@ -70,7 +72,22 @@ impl Switch {
 
     pub fn feed(&mut self, input: Input) -> Verdict {
         match input {
-            Input::Down { key, cmd, shift } => {
+            Input::Down {
+                key,
+                cmd,
+                shift,
+                repeat,
+            } => {
+                if self.open && !cmd {
+                    // Cmd went up unseen (the tap was off, or secure input): close, and let
+                    // the typing through.
+                    self.open = false;
+                    self.held.retain(|&k| k != key);
+                    return Verdict {
+                        swallow: false,
+                        command: Some(Command::Cancel),
+                    };
+                }
                 let command = if key == KEY_TAB && cmd {
                     Some(if self.open {
                         Command::Move(if shift { -1 } else { 1 })
@@ -90,16 +107,19 @@ impl Switch {
                         }
                         KEY_LEFT | KEY_UP => Some(Command::Move(-1)),
                         KEY_RIGHT | KEY_DOWN => Some(Command::Move(1)),
-                        KEY_M => Some(Command::Minimize),
-                        KEY_Q => Some(Command::Quit),
+                        // Holding M or Q acts once, never on the next row too.
+                        KEY_M if !repeat => Some(Command::Minimize),
+                        KEY_Q if !repeat => Some(Command::Quit),
                         // Any other key is swallowed so Cmd+Q or Cmd+W never reach an app
                         // behind the panel.
                         _ => None,
                     }
                 } else {
+                    self.held.retain(|&k| k != key);
                     return PASS;
                 };
-                if !self.held.contains(&key) {
+                // A repeat of a key pressed before the switcher opened keeps its key-up.
+                if !repeat && !self.held.contains(&key) {
                     self.held.push(key);
                 }
                 Verdict {
@@ -135,7 +155,21 @@ mod tests {
     use super::*;
 
     fn down(key: u16, cmd: bool, shift: bool) -> Input {
-        Input::Down { key, cmd, shift }
+        Input::Down {
+            key,
+            cmd,
+            shift,
+            repeat: false,
+        }
+    }
+
+    fn again(key: u16) -> Input {
+        Input::Down {
+            key,
+            cmd: true,
+            shift: false,
+            repeat: true,
+        }
     }
 
     fn eat(command: Option<Command>) -> Verdict {
@@ -267,12 +301,59 @@ mod tests {
         let mut s = Switch::default();
         s.feed(down(KEY_TAB, true, false));
         for _ in 0..3 {
-            assert_eq!(
-                s.feed(down(KEY_TAB, true, false)),
-                eat(Some(Command::Move(1)))
-            );
+            assert_eq!(s.feed(again(KEY_TAB)), eat(Some(Command::Move(1))));
         }
         assert_eq!(s.feed(Input::Up { key: KEY_TAB }), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_TAB }), PASS);
+    }
+
+    #[test]
+    fn holding_m_or_q_acts_once() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(s.feed(down(KEY_Q, true, false)), eat(Some(Command::Quit)));
+        assert_eq!(s.feed(again(KEY_Q)), eat(None));
+        assert_eq!(s.feed(again(KEY_Q)), eat(None));
+        assert_eq!(
+            s.feed(down(KEY_M, true, false)),
+            eat(Some(Command::Minimize))
+        );
+        assert_eq!(s.feed(again(KEY_M)), eat(None));
+    }
+
+    #[test]
+    fn a_key_down_without_cmd_closes_a_stuck_switcher() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        const KEY_A: u16 = 0;
+        assert_eq!(
+            s.feed(down(KEY_A, false, false)),
+            Verdict {
+                swallow: false,
+                command: Some(Command::Cancel)
+            }
+        );
+        assert!(!s.is_open());
+        assert_eq!(s.feed(Input::Up { key: KEY_A }), PASS);
+        assert_eq!(s.feed(down(KEY_A, false, false)), PASS);
+    }
+
+    #[test]
+    fn a_key_held_before_opening_keeps_its_key_up() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_RIGHT, true, false)), PASS);
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(s.feed(again(KEY_RIGHT)), eat(Some(Command::Move(1))));
+        assert_eq!(s.feed(Input::Up { key: KEY_RIGHT }), PASS);
+    }
+
+    #[test]
+    fn a_passed_key_down_clears_a_stale_hold() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_TAB, true, false));
+        s.feed(Input::Flags { cmd: false });
+        // Tab's key-up was lost; the next plain Tab must come up normally.
+        assert_eq!(s.feed(down(KEY_TAB, false, false)), PASS);
         assert_eq!(s.feed(Input::Up { key: KEY_TAB }), PASS);
     }
 }

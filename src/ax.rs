@@ -31,6 +31,14 @@ pub fn prompt_for_trust() {
     }
 }
 
+/// Sets the default timeout for every AX element in this process, so no call to a hung
+/// app blocks for the system's default of about six seconds.
+pub fn set_global_timeout() {
+    if let Some(sys) = Cf::new(unsafe { AXUIElementCreateSystemWide() }) {
+        unsafe { AXUIElementSetMessagingTimeout(sys.0, TIMEOUT_S) };
+    }
+}
+
 /// The AX element of an app, with the short messaging timeout set.
 pub fn app_element(pid: i32) -> Cf {
     let el = Cf(unsafe { AXUIElementCreateApplication(pid) });

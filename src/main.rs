@@ -19,6 +19,7 @@ const USAGE: &str = "usage: flit [list [--titles] | focus WID]";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    ax::set_global_timeout();
     if args.is_empty() {
         app::run();
         return;

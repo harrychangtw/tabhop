@@ -44,8 +44,8 @@ struct State {
 }
 
 /// Latency trace, printed to stderr when `FLIT_TRACE` is set.
-#[derive(Default)]
 struct Trace {
+    started: Instant,
     pressed: Option<Instant>,
     listed_ms: f64,
 }
@@ -66,30 +66,42 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let _status = status_item(mtm);
-    if ax::trusted() {
-        start(mtm);
-    } else {
+    if !ax::trusted() {
         ax::prompt_for_trust();
-        wait_for_trust();
     }
+    watch_trust();
+    ensure_started();
     app.run();
 }
 
-/// Starts once Accessibility is granted. macOS posts a distributed notification when the
-/// Accessibility list changes; the new state takes a moment to apply, so check shortly after.
-fn wait_for_trust() {
+/// Runs `f` on the main thread after `delay`, once.
+fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
+    let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, f);
+}
+
+/// Starts the model and the tap once the grant is there; retries whichever is missing.
+fn ensure_started() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if !ax::trusted() {
+        return;
+    }
+    if STATE.with_borrow(|s| s.is_none()) {
+        start(mtm);
+    }
+    if !tap::running() && !tap::start(on_command) {
+        eprintln!("flit: macOS refused the keyboard tap; retrying when the grant changes");
+    }
+}
+
+/// macOS posts a distributed notification when the permission list changes; the new state
+/// takes a moment to apply, so check shortly after.
+fn watch_trust() {
     let center = NSDistributedNotificationCenter::defaultCenter();
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-        let when = DispatchTime::try_from(Duration::from_millis(300)).unwrap_or(DispatchTime::NOW);
-        let _ = DispatchQueue::main().after(when, move || {
-            let started = STATE.with_borrow(|s| s.is_some());
-            if let Some(mtm) = MainThreadMarker::new()
-                && !started
-                && ax::trusted()
-            {
-                start(mtm);
-            }
-        });
+        after(Duration::from_millis(300), ensure_started);
     });
     let token = unsafe {
         center.addObserverForName_object_queue_usingBlock(
@@ -112,20 +124,42 @@ fn start(mtm: MainThreadMarker) {
         sel: 0,
         open: false,
         generation: 0,
-        trace: std::env::var_os("FLIT_TRACE").map(|_| Trace::default()),
+        trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
+            started: Instant::now(),
+            pressed: None,
+            listed_ms: 0.0,
+        }),
         _workspace: workspace,
     };
     STATE.with_borrow_mut(|s| *s = Some(state));
-    if !tap::start(on_command) {
-        eprintln!("flit: macOS refused the keyboard tap");
-    }
 }
+
+/// How long after a launch an app's windows are read again, if it was not ready then.
+const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 
 fn on_event(e: Event) {
     STATE.with_borrow_mut(|s| {
         let Some(st) = s.as_mut() else { return };
-        if let Event::Terminated(pid) = e {
-            st.panel.forget_app(pid);
+        if let Some(tr) = &st.trace {
+            eprintln!(
+                "event t={:.3} {}",
+                tr.started.elapsed().as_secs_f64(),
+                e.name()
+            );
+        }
+        match &e {
+            Event::Terminated(pid) => st.panel.forget_app(*pid),
+            Event::Launched(app) => {
+                let pid = app.pid;
+                after(LAUNCH_RETRY, move || {
+                    STATE.with_borrow_mut(|s| {
+                        if let Some(st) = s.as_mut() {
+                            st.model.retry(pid);
+                        }
+                    })
+                });
+            }
+            _ => {}
         }
         st.model.apply(e);
     });
@@ -166,8 +200,7 @@ impl State {
             tr.listed_ms = ms(t.elapsed());
         }
         let g = self.generation;
-        let when = DispatchTime::try_from(SHOW_DELAY).unwrap_or(DispatchTime::NOW);
-        let _ = DispatchQueue::main().after(when, move || {
+        after(SHOW_DELAY, move || {
             STATE.with_borrow_mut(|s| {
                 if let Some(st) = s.as_mut() {
                     st.show(g);
@@ -188,7 +221,8 @@ impl State {
             let drawn = ms(t.elapsed());
             let waited = ms(t.duration_since(p)) - ms(SHOW_DELAY);
             eprintln!(
-                "trace rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2}",
+                "trace t={:.3} rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2}",
+                tr.started.elapsed().as_secs_f64(),
                 self.items.len(),
                 tr.listed_ms,
                 drawn,

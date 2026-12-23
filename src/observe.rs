@@ -27,8 +27,26 @@ pub enum Event {
     WindowCreated(i32, Cf),
     WindowGone(u32),
     FocusChanged(i32),
-    TitleChanged(u32, Cf),
+    TitleChanged(u32),
     Minimized(u32, bool),
+}
+
+impl Event {
+    /// A short name, for traces.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Event::Launched(_) => "launched",
+            Event::Terminated(_) => "terminated",
+            Event::Activated(_) => "activated",
+            Event::Hidden(..) => "hidden",
+            Event::SpaceChanged => "space",
+            Event::WindowCreated(..) => "window-created",
+            Event::WindowGone(_) => "window-gone",
+            Event::FocusChanged(_) => "focus",
+            Event::TitleChanged(_) => "title",
+            Event::Minimized(..) => "minimized",
+        }
+    }
 }
 
 static SINK: OnceLock<fn(Event)> = OnceLock::new();
@@ -99,7 +117,7 @@ extern "C" fn on_ax(_obs: AXObserverRef, el: CFTypeRef, name: CFTypeRef, info: *
         "AXWindowCreated" => Event::WindowCreated(n as i32, Cf::retain(el)),
         "AXFocusedWindowChanged" => Event::FocusChanged(n as i32),
         "AXUIElementDestroyed" => Event::WindowGone(n as u32),
-        "AXTitleChanged" => Event::TitleChanged(n as u32, Cf::retain(el)),
+        "AXTitleChanged" => Event::TitleChanged(n as u32),
         "AXWindowMiniaturized" => Event::Minimized(n as u32, true),
         "AXWindowDeminiaturized" => Event::Minimized(n as u32, false),
         _ => return,
