@@ -19,7 +19,7 @@ use std::time::Duration;
 
 /// Thumbnail width in points, about a panel row's.
 pub const WIDTH_PT: f64 = 200.0;
-/// Longest wait for ScreenCaptureKit's list of windows.
+/// Longest wait for ScreenCaptureKit's list of windows, and for one of its captures.
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// Captures in flight at once in the panel: each holds a full-size image until scaled.
 pub const WORKERS: usize = 4;
@@ -95,8 +95,7 @@ impl Cancel {
 /// Captures windows `wids` at `WIDTH_PT` on a `scale`x screen, off the calling thread, and
 /// calls `on_shot` once per window as each image is ready, in any order. A window the
 /// window server gives no size for is reported without an image. SkyLight captures run on
-/// `WORKERS` threads; ScreenCaptureKit's all at once, as it queues them itself. The returned
-/// handle stops the batch.
+/// `WORKERS` threads, ScreenCaptureKit's likewise. The returned handle stops the batch.
 pub fn start(
     backend: Backend,
     wids: Vec<u32>,
@@ -231,10 +230,11 @@ pub fn sck_windows() -> Option<HashMap<u32, SckWindow>> {
     Some(out)
 }
 
-/// Starts a ScreenCaptureKit capture of every window in `wins` without waiting for any.
+/// Captures every window in `wins` with ScreenCaptureKit, `WORKERS` at a time, each worker
+/// waiting for its capture before starting the next, so a cancelled batch starts no more.
 fn sck_batch(
     wins: &[Target],
-    size: impl Fn(&Target) -> (usize, usize),
+    size: impl Fn(&Target) -> (usize, usize) + Sync,
     stop: &Cancel,
     on_shot: impl Fn(Shot) + Send + Sync + 'static,
 ) {
@@ -248,20 +248,32 @@ fn sck_batch(
         });
         return;
     };
-    for w in wins {
-        if stop.cancelled() {
-            return;
-        }
-        let (wid, on, stop) = (w.wid, on_shot.clone(), stop.clone());
-        let done = move |image: Option<Cf>| {
-            if !stop.cancelled() {
-                on(Shot { wid, image });
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(w) = wins.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if stop.cancelled() {
+                return;
             }
-        };
-        if !sck_one(&known, wid, size(w), done) {
-            on_shot(Shot { wid, image: None });
+            let (wid, (tx, rx)) = (w.wid, mpsc::channel::<Option<Cf>>());
+            let done = move |image: Option<Cf>| {
+                let _ = tx.send(image);
+            };
+            let image = if sck_one(&known, wid, size(w), done) {
+                // A capture that never answers counts as no image.
+                rx.recv_timeout(TIMEOUT).ok().flatten()
+            } else {
+                None
+            };
+            if !stop.cancelled() {
+                on_shot(Shot { wid, image });
+            }
         }
-    }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..WORKERS {
+            s.spawn(work);
+        }
+    });
 }
 
 /// Starts one ScreenCaptureKit capture at `size` pixels; `done` runs on ScreenCaptureKit's

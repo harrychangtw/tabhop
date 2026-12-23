@@ -346,11 +346,14 @@ impl State {
         self.panel.fit(self.items.len());
         self.open = true;
         self.generation += 1;
+        // Checked again at each opening (it never asks): a grant taken back while Flit runs
+        // must stop the captures, which could otherwise bring up a system prompt.
+        let backend = self.thumbs.filter(|_| thumbs::granted());
         if let Some(tr) = self.trace.as_mut() {
             tr.pressed = Some(at);
             tr.listed_ms = ms(t.elapsed());
             tr.shown = None;
-            tr.thumbs_left = if self.thumbs.is_some() {
+            tr.thumbs_left = if backend.is_some() {
                 self.items.len()
             } else {
                 0
@@ -361,7 +364,7 @@ impl State {
             tr.opens.push(OpenTimes::default());
         }
         let g = self.generation;
-        if let Some(backend) = self.thumbs {
+        if let Some(backend) = backend {
             self.capture(backend, g);
         }
         after(SHOW_DELAY, move || {
