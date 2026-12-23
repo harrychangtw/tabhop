@@ -6,8 +6,7 @@ use crate::keys::Command;
 use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
-use crate::panel::Panel;
-use crate::server;
+use crate::panel::{self, Panel};
 use crate::tap;
 use crate::thumbs::{self, Backend, Shot};
 use crate::windows::{self, Window};
@@ -17,8 +16,8 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSScreen,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{
@@ -314,30 +313,21 @@ impl State {
 
     /// Starts capturing every listed window, from the moment of the press, so the hold
     /// before the panel shows covers part of it. Each image lands in its row on arrival.
-    /// All at once: with scaling, in series takes two to three times as long.
+    /// `WORKERS` at a time: one at a time takes two to three times as long, all at once
+    /// holds every full-size image at once.
     fn capture(&mut self, backend: Backend, g: u64) {
-        let size: HashMap<u32, (f64, f64)> = server::cg_windows()
-            .into_iter()
-            .map(|w| (w.wid, (w.w, w.h)))
-            .collect();
-        let targets = self
-            .items
-            .iter()
-            .map(|w| {
-                let (sw, sh) = size.get(&w.wid).copied().unwrap_or((0.0, 0.0));
-                thumbs::Target {
-                    wid: w.wid,
-                    w: sw,
-                    h: sh,
-                }
-            })
-            .collect();
+        let wids = self.items.iter().map(|w| w.wid).collect();
         let scale = MainThreadMarker::new()
-            .and_then(NSScreen::mainScreen)
+            .and_then(panel::screen_under_mouse)
             .map_or(2.0, |s| s.backingScaleFactor());
-        self.capturing = Some(thumbs::start(backend, targets, scale, true, move |shot| {
-            DispatchQueue::main().exec_async(move || on_thumb(g, shot));
-        }));
+        let on_shot = move |shot| DispatchQueue::main().exec_async(move || on_thumb(g, shot));
+        self.capturing = Some(thumbs::start(
+            backend,
+            wids,
+            scale,
+            thumbs::WORKERS,
+            on_shot,
+        ));
     }
 
     /// Puts one arrived thumbnail in its row; traces the opening once all have come.

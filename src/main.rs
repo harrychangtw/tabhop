@@ -101,8 +101,8 @@ fn focus(wid: u32) {
     }
 }
 
-/// Captures every listed window once with each capture call still present, one after
-/// another and then in parallel, and prints the timings. Never saves an image.
+/// Captures every listed window once with each capture call still present, one at a time,
+/// `WORKERS` at a time and all at once, and prints the timings. Never saves an image.
 fn thumbs() {
     if !thumbs::granted() {
         eprintln!("flit: Screen Recording is not granted");
@@ -113,22 +113,11 @@ fn thumbs() {
         .and_then(objc2_app_kit::NSScreen::mainScreen)
         .map_or(2.0, |s| s.backingScaleFactor());
     let apps = windows::regular_apps();
-    let (wins, cg) = windows::all_windows(&apps);
+    let (wins, _) = windows::all_windows(&apps);
     let names: HashMap<i32, &str> = apps.iter().map(|a| (a.pid, a.name.as_str())).collect();
-    let size: HashMap<u32, (f64, f64)> = cg.iter().map(|w| (w.wid, (w.w, w.h))).collect();
     let spaces = server::spaces();
-    let targets: Vec<thumbs::Target> = wins
-        .iter()
-        .map(|w| {
-            let (sw, sh) = size.get(&w.wid).copied().unwrap_or((0.0, 0.0));
-            thumbs::Target {
-                wid: w.wid,
-                w: sw,
-                h: sh,
-            }
-        })
-        .collect();
-    println!("{} windows, scale {scale}", targets.len());
+    let wids: Vec<u32> = wins.iter().map(|w| w.wid).collect();
+    println!("{} windows, scale {scale}", wids.len());
     let t = std::time::Instant::now();
     let known = thumbs::sck_windows();
     println!(
@@ -141,9 +130,9 @@ fn thumbs() {
             println!("{}: not available", backend.name());
             continue;
         }
-        for parallel in [false, true] {
-            let shots = thumbs::capture(backend, &targets, scale, parallel);
-            let mode = if parallel { "parallel" } else { "serial" };
+        for workers in [1, thumbs::WORKERS, wids.len()] {
+            let shots = thumbs::capture(backend, &wids, scale, workers);
+            let mode = format!("workers={workers}");
             for (s, w) in shots.iter().zip(&wins) {
                 let sp: Vec<String> = server::spaces_of(w.wid)
                     .iter()

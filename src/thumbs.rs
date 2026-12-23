@@ -5,13 +5,14 @@
 //! capture runs on its own thread and ends.
 
 use crate::ffi::*;
+use crate::server;
 use block2::RcBlock;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant};
 pub const WIDTH_PT: f64 = 200.0;
 /// Longest a batch of captures may take before the missing ones count as failed.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Captures in flight at once in the panel: each holds a full-size image until scaled.
+pub const WORKERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -58,10 +61,10 @@ impl Backend {
 
 /// A window to capture: its id and its size in points.
 #[derive(Clone, Copy, Debug)]
-pub struct Target {
-    pub wid: u32,
-    pub w: f64,
-    pub h: f64,
+struct Target {
+    wid: u32,
+    w: f64,
+    h: f64,
 }
 
 /// One window's capture.
@@ -128,15 +131,17 @@ impl Cancel {
     }
 }
 
-/// Captures `wins` at `WIDTH_PT` on a `scale`x screen, off the calling thread, and calls
-/// `on_shot` once per window as each image is ready, in any order; windows still missing
-/// after `TIMEOUT` are reported as failed. `parallel` starts every capture at once instead
-/// of one after another in list order. The returned handle stops the batch.
+/// Captures windows `wids` at `WIDTH_PT` on a `scale`x screen, off the calling thread, and
+/// calls `on_shot` once per window as each image is ready, in any order. A window the
+/// window server gives no size for is reported without an image. CoreGraphics and SkyLight
+/// captures run on `workers` threads (1: one after another in list order);
+/// ScreenCaptureKit's run all at once unless `workers` is 1. The returned handle stops the
+/// batch.
 pub fn start(
     backend: Backend,
-    wins: Vec<Target>,
+    wids: Vec<u32>,
     scale: f64,
-    parallel: bool,
+    workers: usize,
     on_shot: impl Fn(Shot) + Send + Sync + 'static,
 ) -> Cancel {
     let cancel = Cancel::default();
@@ -144,48 +149,63 @@ pub fn start(
     std::thread::spawn(move || {
         let t = Instant::now();
         let ms = move || t.elapsed().as_secs_f64() * 1e3;
+        let sizes: HashMap<u32, (f64, f64)> = server::cg_windows()
+            .into_iter()
+            .map(|w| (w.wid, (w.w, w.h)))
+            .collect();
+        let mut wins = Vec::new();
+        for wid in wids {
+            match sizes.get(&wid) {
+                Some(&(w, h)) => wins.push(Target { wid, w, h }),
+                None => on_shot(Shot {
+                    wid,
+                    image: None,
+                    ms: ms(),
+                }),
+            }
+        }
         let size = |w: &Target| fit(w.w, w.h, WIDTH_PT, scale);
         match backend {
-            Backend::Sck => sck_batch(&wins, size, parallel, ms, &stop, on_shot),
+            Backend::Sck => sck_batch(&wins, size, workers > 1, ms, &stop, on_shot),
             Backend::Cg | Backend::Sl => {
-                let one = |w: &Target| {
-                    let full = (!stop.cancelled()).then(|| grab(backend, w.wid));
-                    let image = full.flatten().filter(|_| !stop.cancelled());
-                    if !stop.cancelled() {
-                        on_shot(Shot {
-                            wid: w.wid,
-                            image: image.and_then(|i| scale_to(&i, size(w))),
-                            ms: ms(),
-                        });
+                let next = AtomicUsize::new(0);
+                let work = || {
+                    while let Some(w) = wins.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if stop.cancelled() {
+                            return;
+                        }
+                        let image = grab(backend, w.wid).and_then(|i| scale_to(&i, size(w)));
+                        if !stop.cancelled() {
+                            on_shot(Shot {
+                                wid: w.wid,
+                                image,
+                                ms: ms(),
+                            });
+                        }
                     }
                 };
-                if parallel {
-                    std::thread::scope(|s| {
-                        for w in &wins {
-                            let one = &one;
-                            s.spawn(move || one(w));
-                        }
-                    });
-                } else {
-                    wins.iter().for_each(one);
-                }
+                std::thread::scope(|s| {
+                    for _ in 0..workers.max(1) {
+                        s.spawn(work);
+                    }
+                });
             }
         }
     });
     cancel
 }
 
-/// `start`, waited on: the shots in `wins` order.
-pub fn capture(backend: Backend, wins: &[Target], scale: f64, parallel: bool) -> Vec<Shot> {
+/// `start`, waited on: the shots in `wids` order.
+pub fn capture(backend: Backend, wids: &[u32], scale: f64, workers: usize) -> Vec<Shot> {
     let (tx, rx) = mpsc::channel::<Shot>();
     let tx = Mutex::new(tx);
-    let _ = start(backend, wins.to_vec(), scale, parallel, move |s| {
+    let _ = start(backend, wids.to_vec(), scale, workers, move |s| {
         if let Ok(tx) = tx.lock() {
             let _ = tx.send(s);
         }
     });
     let mut got: HashMap<u32, Shot> = HashMap::new();
-    while got.len() < wins.len() {
+    while got.len() < wids.len() {
         match rx.recv_timeout(TIMEOUT * 2) {
             Ok(s) => {
                 got.insert(s.wid, s);
@@ -193,10 +213,10 @@ pub fn capture(backend: Backend, wins: &[Target], scale: f64, parallel: bool) ->
             Err(_) => break,
         }
     }
-    wins.iter()
-        .map(|w| {
-            got.remove(&w.wid).unwrap_or(Shot {
-                wid: w.wid,
+    wids.iter()
+        .map(|&wid| {
+            got.remove(&wid).unwrap_or(Shot {
+                wid,
                 image: None,
                 ms: f64::NAN,
             })

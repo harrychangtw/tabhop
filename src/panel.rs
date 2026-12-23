@@ -359,7 +359,7 @@ fn app_icon(pid: i32) -> Retained<NSImage> {
 }
 
 /// The screen the pointer is on, where the user is working; the menu-bar screen otherwise.
-fn screen_under_mouse(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+pub fn screen_under_mouse(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
     let p = NSEvent::mouseLocation();
     NSScreen::screens(mtm)
         .iter()
