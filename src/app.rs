@@ -127,9 +127,12 @@ fn watch_trust() {
 
 fn start(mtm: MainThreadMarker) {
     let workspace = observe::start(on_event);
+    let mut model = Model::load();
+    let mut panel = Panel::new(mtm);
+    panel.warm(&model.switch_list(), &model.app_names());
     let state = State {
-        model: Model::load(),
-        panel: Panel::new(mtm),
+        model,
+        panel,
         items: Vec::new(),
         names: HashMap::new(),
         sel: 0,

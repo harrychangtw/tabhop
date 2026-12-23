@@ -126,6 +126,15 @@ impl Panel {
         self.fill(items, names, sel);
     }
 
+    /// Draws the panel once, invisibly, so the first real show does not pay for loading
+    /// fonts, icons and the window's backing store.
+    pub fn warm(&mut self, items: &[Window], names: &HashMap<i32, String>) {
+        self.panel.setAlphaValue(0.0);
+        self.show(items, names, 0);
+        self.hide();
+        self.panel.setAlphaValue(1.0);
+    }
+
     pub fn hide(&mut self) {
         if self.visible {
             self.panel.orderOut(None);
