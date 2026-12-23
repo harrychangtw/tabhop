@@ -4,9 +4,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSControlStateValue, NSControlStateValueMixed, NSControlStateValueOff,
-    NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength,
+    NSAlert, NSApplication, NSApplicationActivationOptions, NSControlStateValue,
+    NSControlStateValueMixed, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
@@ -126,14 +126,20 @@ fn toggle_login() -> Result<(), Retained<NSError>> {
     }
 }
 
+/// Says why the login item could not be changed, and waits for OK.
 fn alert(mtm: MainThreadMarker, e: &NSError) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("Start at login could not be changed"));
     alert.setInformativeText(&e.localizedDescription());
-    // A menu-bar app is never the active one, and its alert would open behind other windows.
+    // A menu-bar app is never the active one, and its alert would open behind other windows. The
+    // app in use gets the focus back after it.
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     alert.runModal();
+    if let Some(app) = front {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
 }
 
 #[cfg(test)]
