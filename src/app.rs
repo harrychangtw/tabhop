@@ -4,10 +4,12 @@
 use crate::ax;
 use crate::favicons;
 use crate::keys::Command;
+use crate::landing::Landing;
 use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
 use crate::panel::{Panel, TabRow};
+use crate::server;
 use crate::tabs::{self, FullTree, Tab};
 use crate::tap;
 use crate::windows::{self, Window};
@@ -56,6 +58,8 @@ struct State {
     reads: u64,
     /// A line under the window list, such as why a window's tabs cannot be shown.
     note: Option<&'static str>,
+    /// The instant Space switch in flight.
+    landing: Landing<Window>,
     trace: Option<Trace>,
     _workspace: Workspace,
 }
@@ -84,6 +88,9 @@ struct TabRead {
 
 const COMPACT_NOTE: &str = "Zen's tabs are hidden in compact mode";
 const UNREAD_NOTE: &str = "Zen's tabs could not be read";
+/// Longest wait, per Space swiped, for a swipe to land before the window is brought forward
+/// anyway; the Dock lands one Space in 22 to 67 ms.
+const SWIPE_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Latency trace, printed to stderr when `FLIT_TRACE` is set.
 struct Trace {
@@ -229,6 +236,7 @@ fn start(mtm: MainThreadMarker) {
         reading: None,
         reads: 0,
         note: None,
+        landing: Landing::default(),
         trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
             started: Instant::now(),
             pressed: None,
@@ -261,7 +269,7 @@ fn on_event(e: Event) {
             }
             _ => {}
         }
-        st.model.apply(e);
+        st.on_focus_event(e);
         if let Some(tr) = &st.trace {
             eprintln!(
                 "event t={:.3} {name} handled_ms={:.3}",
@@ -488,18 +496,103 @@ impl State {
     fn commit(&mut self) {
         if let Some(v) = self.tabs.take() {
             self.model.touch(v.win.wid);
+            self.switch_to(v.win.clone());
             self.close();
             show_tab(v);
             return;
         }
         // A window just minimised with M stays minimised.
-        if let Some(w) = self.items.get(self.sel)
+        if let Some(w) = self.items.get(self.sel).cloned()
             && !self.minimized_now.contains(&w.wid)
         {
-            windows::focus(w);
             self.model.touch(w.wid);
+            self.switch_to(w);
         }
         self.close();
+    }
+
+    /// Brings `w`, the user's new choice, forward. A window on another Space is reached by a
+    /// swipe and brought forward when it lands; one chosen while a swipe is in flight waits
+    /// for that swipe.
+    fn switch_to(&mut self, w: Window) {
+        if self.landing.in_flight() {
+            self.landing.replace(w);
+            return;
+        }
+        let swipe = self
+            .landing
+            .can_swipe(Instant::now())
+            .then(|| windows::swipe_to_space(&w));
+        let Some(path) = swipe.flatten() else {
+            self.focus_now(&w);
+            return;
+        };
+        let steps = path.len().saturating_sub(1).max(1) as u32;
+        let id = self.landing.started(w, path);
+        after(SWIPE_TIMEOUT * steps, move || {
+            STATE.with_borrow_mut(|s| {
+                if let Some(st) = s.as_mut() {
+                    st.swipe_timed_out(id);
+                }
+            })
+        });
+    }
+
+    /// Brings forward the window a landed swipe was for, and keeps it first in the list. A
+    /// window that replaced it on yet another Space gets its own swipe.
+    fn landed(&mut self, w: Window) {
+        self.model.touch(w.wid);
+        if windows::space_of(&w).is_none_or(server::is_current) {
+            self.focus_now(&w);
+        } else {
+            self.switch_to(w);
+        }
+    }
+
+    /// A swipe that did not land in time: its window is brought forward the normal way,
+    /// never by another swipe from a Space the Dock may still be leaving.
+    fn swipe_timed_out(&mut self, id: u64) {
+        let landed = self.landing.target().is_some_and(server::is_current);
+        if let Some(w) = self.landing.timed_out(id, landed, Instant::now()) {
+            if !landed {
+                eprintln!("flit: a Space swipe did not land in time");
+            }
+            self.model.touch(w.wid);
+            self.focus_now(&w);
+        }
+    }
+
+    /// Brings `w` forward the normal way. If that slides to another Space, swipes wait for
+    /// the slide to end.
+    fn focus_now(&mut self, w: &Window) {
+        if windows::space_of(w).is_some_and(|sp| !server::is_current(sp)) {
+            self.landing.slid(Instant::now());
+        }
+        windows::focus(w);
+    }
+
+    /// Hands an event to the model. While a swipe is in flight, focus changes are the Dock
+    /// switching Space, not the user: the model only learns of new apps from them.
+    fn on_focus_event(&mut self, e: Event) {
+        if !self.landing.in_flight() {
+            return self.model.apply(e);
+        }
+        match e {
+            Event::Activated(pid) => self.model.app_seen(pid),
+            Event::FocusChanged(_) => {}
+            Event::SpaceChanged => {
+                if self.landing.target().is_some_and(server::is_current) {
+                    if let Some(w) = self.landing.landed() {
+                        self.landed(w);
+                    }
+                } else if !self.landing.path().iter().any(|&sp| server::is_current(sp)) {
+                    // Off the swipe's way: the user went elsewhere.
+                    self.landing.cancel(Instant::now());
+                    self.model.apply(e);
+                }
+            }
+            e => self.model.apply(e),
+        }
     }
 
     /// Minimises the selected window and keeps its row, so the selection does not jump.
@@ -550,11 +643,10 @@ impl State {
     }
 }
 
-/// Brings the window forward at once, as for any window, then shows the chosen tab off
-/// the main thread (the browser may take a moment to report it shown) and switches the
-/// tree off. A list whose selection never moved leaves the shown tab as it is.
+/// Shows the chosen tab off the main thread (the browser may take a moment to report it
+/// shown) and switches the tree off; its window is brought forward as any other is. A list
+/// whose selection never moved leaves the shown tab as it is.
 fn show_tab(v: TabView) {
-    windows::focus(&v.win);
     let tab = v
         .tabs
         .get(v.sel)

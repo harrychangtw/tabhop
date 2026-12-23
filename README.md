@@ -58,6 +58,12 @@ On any other window the right arrow moves the selection, as before.
 A quick Cmd+Tab tap switches to the previous window without showing the panel: the panel waits
 100 ms before it shows, on the screen under the pointer. Minimised windows and hidden apps' windows are listed last.
 
+Switching to a window on another Space skips macOS's slide: Flit posts a synthetic trackpad
+swipe that the Dock completes at once (about 40 ms instead of 390 ms), then brings the window
+forward. Every other animation is unchanged, and no setting or SIP change is needed. This is
+done only on a Mac with one display, since a swipe acts on the display under the pointer; with
+more displays Flit falls back to the normal slide.
+
 ## Quit
 
 Menu-bar icon > Quit Flit. The keyboard hook lives only in Flit's process, so the system Cmd+Tab
@@ -68,7 +74,9 @@ comes back the moment Flit stops, even if it crashes.
 ```sh
 target/Flit.app/Contents/MacOS/flit list            # every window, titles shown as lengths
 target/Flit.app/Contents/MacOS/flit list --titles   # with titles
-target/Flit.app/Contents/MacOS/flit focus WID       # bring one window forward
+target/Flit.app/Contents/MacOS/flit focus WID       # bring one window forward, timing any Space change
+target/Flit.app/Contents/MacOS/flit focus WID --plain   # the same with macOS's slide
+target/Flit.app/Contents/MacOS/flit space-jump N    # swipe to Space N (as `list` numbers them)
 target/Flit.app/Contents/MacOS/flit tabs WID        # a Zen window's tabs, titles as lengths
 target/Flit.app/Contents/MacOS/flit tabs WID --titles
 target/Flit.app/Contents/MacOS/flit tab WID N       # show tab N and bring the window forward
@@ -88,4 +96,4 @@ they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
 
 The remote-token sweep that reaches windows on other Spaces and the SkyLight focus records follow
 ztab (MIT, Dmitry Tsigelnik) and flick (MIT, George Nijo), which in turn follow AltTab's approach.
-No AltTab code is used. Their notices are in `THIRD_PARTY.md`.
+No AltTab code is used. The instant Space switch follows InstantSpaceSwitcher (MIT, jurplel). Their notices are in `THIRD_PARTY.md`.

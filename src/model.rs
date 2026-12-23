@@ -154,16 +154,7 @@ impl Model {
                 }
             }
             Event::Activated(pid) => {
-                if !self.apps.contains_key(&pid) {
-                    // An app that turned into a regular one after launch.
-                    if let Some(app) = windows::app_by_pid(pid)
-                        && self.track(app)
-                    {
-                        self.read_windows_of(pid);
-                    }
-                } else {
-                    self.retry(pid);
-                }
+                self.app_seen(pid);
                 self.focus_changed(pid);
             }
             Event::Hidden(pid, hidden) => {
@@ -199,6 +190,20 @@ impl Model {
                     w.minimized = minimized;
                 }
             }
+        }
+    }
+
+    /// What an activation of `pid` tells the model besides focus: an app that turned into a
+    /// regular one after launch is tracked, and a known one gets its observer retried.
+    pub fn app_seen(&mut self, pid: i32) {
+        if !self.apps.contains_key(&pid) {
+            if let Some(app) = windows::app_by_pid(pid)
+                && self.track(app)
+            {
+                self.read_windows_of(pid);
+            }
+        } else {
+            self.retry(pid);
         }
     }
 

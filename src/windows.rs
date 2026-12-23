@@ -4,6 +4,7 @@
 use crate::ax;
 use crate::ffi::Cf;
 use crate::server::{self, CgWindow};
+use crate::swipe;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
     NSWorkspace,
@@ -137,6 +138,21 @@ pub fn all_windows(apps: &[App]) -> (Vec<Window>, Vec<CgWindow>) {
             .collect()
     });
     (wins, cg)
+}
+
+/// The one Space a window is on, if it is on exactly one.
+pub fn space_of(w: &Window) -> Option<i64> {
+    match server::spaces_of(w.wid)[..] {
+        [space] => Some(space),
+        _ => None,
+    }
+}
+
+/// Starts an instant switch to the Space of `w`, if that is another Space: the Spaces the
+/// swipe passes, the current one first and `w`'s last. Call `focus` once that is current,
+/// so the window server does not start its own slide while the Dock is still switching.
+pub fn swipe_to_space(w: &Window) -> Option<Vec<i64>> {
+    swipe::to_space(space_of(w)?)
 }
 
 /// Brings a window forward, switching Space, unhiding its app or restoring it as needed.
