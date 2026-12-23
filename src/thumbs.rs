@@ -11,6 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -112,51 +113,73 @@ pub fn request() -> bool {
     unsafe { CGRequestScreenCaptureAccess() }
 }
 
+/// Stops a batch of captures: windows not yet captured or scaled are skipped, and their
+/// shots never reported. A capture already in the window server finishes.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// Captures `wins` at `WIDTH_PT` on a `scale`x screen, off the calling thread, and calls
 /// `on_shot` once per window as each image is ready, in any order; windows still missing
 /// after `TIMEOUT` are reported as failed. `parallel` starts every capture at once instead
-/// of one after another in list order.
+/// of one after another in list order. The returned handle stops the batch.
 pub fn start(
     backend: Backend,
     wins: Vec<Target>,
     scale: f64,
     parallel: bool,
     on_shot: impl Fn(Shot) + Send + Sync + 'static,
-) {
+) -> Cancel {
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
     std::thread::spawn(move || {
         let t = Instant::now();
         let ms = move || t.elapsed().as_secs_f64() * 1e3;
         let size = |w: &Target| fit(w.w, w.h, WIDTH_PT, scale);
         match backend {
-            Backend::Sck => sck_batch(&wins, size, parallel, ms, on_shot),
+            Backend::Sck => sck_batch(&wins, size, parallel, ms, &stop, on_shot),
             Backend::Cg | Backend::Sl => {
-                let one = |w: &Target| Shot {
-                    wid: w.wid,
-                    image: grab(backend, w.wid).and_then(|i| scale_to(&i, size(w))),
-                    ms: ms(),
+                let one = |w: &Target| {
+                    let full = (!stop.cancelled()).then(|| grab(backend, w.wid));
+                    let image = full.flatten().filter(|_| !stop.cancelled());
+                    if !stop.cancelled() {
+                        on_shot(Shot {
+                            wid: w.wid,
+                            image: image.and_then(|i| scale_to(&i, size(w))),
+                            ms: ms(),
+                        });
+                    }
                 };
                 if parallel {
                     std::thread::scope(|s| {
                         for w in &wins {
-                            let (one, on_shot) = (&one, &on_shot);
-                            s.spawn(move || on_shot(one(w)));
+                            let one = &one;
+                            s.spawn(move || one(w));
                         }
                     });
                 } else {
-                    for w in &wins {
-                        on_shot(one(w));
-                    }
+                    wins.iter().for_each(one);
                 }
             }
         }
     });
+    cancel
 }
 
 /// `start`, waited on: the shots in `wins` order.
 pub fn capture(backend: Backend, wins: &[Target], scale: f64, parallel: bool) -> Vec<Shot> {
     let (tx, rx) = mpsc::channel::<Shot>();
     let tx = Mutex::new(tx);
-    start(backend, wins.to_vec(), scale, parallel, move |s| {
+    let _ = start(backend, wins.to_vec(), scale, parallel, move |s| {
         if let Ok(tx) = tx.lock() {
             let _ = tx.send(s);
         }
@@ -333,6 +356,7 @@ fn sck_batch(
     size: impl Fn(&Target) -> (usize, usize),
     parallel: bool,
     ms: impl Fn() -> f64 + Copy + Send + 'static,
+    stop: &Cancel,
     on_shot: impl Fn(Shot) + Send + Sync + 'static,
 ) {
     let on_shot = Arc::new(on_shot);
@@ -348,6 +372,9 @@ fn sck_batch(
         return;
     };
     for w in wins {
+        if stop.cancelled() {
+            return;
+        }
         let (wid, (tx, rx)) = (w.wid, mpsc::channel::<()>());
         let on_shot = on_shot.clone();
         let done = move |image: Option<Cf>| {
@@ -455,6 +482,15 @@ mod tests {
         assert!(flat(&[5, 5, 5]));
         assert!(flat(&[]));
         assert!(!flat(&[5, 5, 6]));
+    }
+
+    #[test]
+    fn cancel_reaches_every_clone() {
+        let c = Cancel::default();
+        let seen = c.clone();
+        assert!(!seen.cancelled());
+        c.cancel();
+        assert!(seen.cancelled());
     }
 
     #[test]

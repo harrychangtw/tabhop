@@ -231,6 +231,12 @@ impl Panel {
     /// Drops the thumbnails of the last opening.
     pub fn clear_thumbs(&mut self) {
         self.thumbs.clear();
+        for row in &self.rows {
+            if let Some(view) = &row.thumb {
+                view.setImage(None);
+            }
+        }
+        self.row_wids.clear();
     }
 
     /// Forgets the cached icon of an app that quit.

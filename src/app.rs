@@ -47,6 +47,8 @@ struct State {
     generation: u64,
     /// Thumbnails on open, with this capture call (`FLIT_THUMBS`, 010 spike).
     thumbs: Option<Backend>,
+    /// Stops this opening's captures when it closes.
+    capturing: Option<thumbs::Cancel>,
     trace: Option<Trace>,
     _workspace: Workspace,
 }
@@ -163,6 +165,7 @@ fn start(mtm: MainThreadMarker) {
         minimized_now: HashSet::new(),
         generation: 0,
         thumbs,
+        capturing: None,
         trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
             started: Instant::now(),
             pressed: None,
@@ -332,9 +335,9 @@ impl State {
         let scale = MainThreadMarker::new()
             .and_then(NSScreen::mainScreen)
             .map_or(2.0, |s| s.backingScaleFactor());
-        thumbs::start(backend, targets, scale, true, move |shot| {
+        self.capturing = Some(thumbs::start(backend, targets, scale, true, move |shot| {
             DispatchQueue::main().exec_async(move || on_thumb(g, shot));
-        });
+        }));
     }
 
     /// Puts one arrived thumbnail in its row; traces the opening once all have come.
@@ -422,6 +425,9 @@ impl State {
     fn close(&mut self) {
         self.open = false;
         self.minimized_now.clear();
+        if let Some(c) = self.capturing.take() {
+            c.cancel();
+        }
         self.panel.hide();
         self.panel.clear_thumbs();
         self.items.clear();
