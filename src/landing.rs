@@ -82,9 +82,19 @@ impl<W> Landing<W> {
         }
     }
 
-    /// Drops the swipe in flight without bringing anything forward: the user went elsewhere.
-    pub fn cancel(&mut self) {
-        self.pending = None;
+    /// Drops the swipe in flight at `now`, without bringing anything forward: macOS went to a
+    /// Space off its path. That is the user going elsewhere or a swipe that went wrong, which
+    /// cannot be told apart, so it counts as a miss.
+    pub fn cancel(&mut self, now: Instant) {
+        if self.pending.take().is_some() {
+            self.miss(now);
+        }
+    }
+
+    /// A normal focus just started macOS's slide to another Space at `now`: no swipe is planned
+    /// from the Space it is leaving until it is done.
+    pub fn slid(&mut self, now: Instant) {
+        self.pause_until(now + SLIDE);
     }
 
     /// The swipe landed: the window to bring forward now.
@@ -102,16 +112,25 @@ impl<W> Landing<W> {
         if landed {
             self.misses = 0;
         } else {
-            self.misses += 1;
-            let pause = if self.misses >= MAX_MISSES {
-                self.misses = 0;
-                COOL_DOWN
-            } else {
-                SLIDE
-            };
-            self.quiet_until = Some(now + pause);
+            self.miss(now);
         }
         self.pending.take().map(|p| p.win)
+    }
+
+    fn miss(&mut self, now: Instant) {
+        self.misses += 1;
+        let pause = if self.misses >= MAX_MISSES {
+            self.misses = 0;
+            COOL_DOWN
+        } else {
+            SLIDE
+        };
+        self.pause_until(now + pause);
+    }
+
+    /// Pauses swipes until `t`, never shortening a longer pause.
+    fn pause_until(&mut self, t: Instant) {
+        self.quiet_until = Some(self.quiet_until.map_or(t, |q| q.max(t)));
     }
 }
 
@@ -152,14 +171,34 @@ mod tests {
     }
 
     #[test]
-    fn cancel_drops_the_swipe() {
+    fn cancel_drops_the_swipe_as_a_miss() {
         let t = Instant::now();
         let mut l = Landing::default();
         let id = l.started(7u32, vec![9, 2]);
-        l.cancel();
+        l.cancel(t);
         assert!(!l.in_flight());
         assert_eq!(l.timed_out(id, false, t), None);
-        assert!(l.can_swipe(t), "a cancel is not a miss");
+        assert!(!l.can_swipe(t + SLIDE - MS));
+        assert!(l.can_swipe(t + SLIDE));
+        // With nothing in flight, a cancel changes nothing.
+        l.cancel(t + SLIDE);
+        assert!(l.can_swipe(t + SLIDE));
+    }
+
+    #[test]
+    fn a_normal_slide_pauses_swipes_without_shortening_a_cool_down() {
+        let t = Instant::now();
+        let mut l = Landing::<u32>::default();
+        l.slid(t);
+        assert!(!l.can_swipe(t + SLIDE - MS));
+        assert!(l.can_swipe(t + SLIDE));
+        for _ in 0..MAX_MISSES {
+            l.started(1, vec![9, 2]);
+            l.cancel(t);
+        }
+        l.slid(t);
+        assert!(!l.can_swipe(t + SLIDE), "the cool-down stays");
+        assert!(l.can_swipe(t + COOL_DOWN));
     }
 
     #[test]

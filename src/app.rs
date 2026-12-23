@@ -291,7 +291,7 @@ impl State {
             .can_swipe(Instant::now())
             .then(|| windows::swipe_to_space(&w));
         let Some(path) = swipe.flatten() else {
-            windows::focus(&w);
+            self.focus_now(&w);
             return;
         };
         let steps = path.len().saturating_sub(1).max(1) as u32;
@@ -310,7 +310,7 @@ impl State {
     fn landed(&mut self, w: Window) {
         self.model.touch(w.wid);
         if windows::space_of(&w).is_none_or(server::is_current) {
-            windows::focus(&w);
+            self.focus_now(&w);
         } else {
             self.switch_to(w);
         }
@@ -325,8 +325,17 @@ impl State {
                 eprintln!("flit: a Space swipe did not land in time");
             }
             self.model.touch(w.wid);
-            windows::focus(&w);
+            self.focus_now(&w);
         }
+    }
+
+    /// Brings `w` forward the normal way. If that slides to another Space, swipes wait for
+    /// the slide to end.
+    fn focus_now(&mut self, w: &Window) {
+        if windows::space_of(w).is_some_and(|sp| !server::is_current(sp)) {
+            self.landing.slid(Instant::now());
+        }
+        windows::focus(w);
     }
 
     /// Hands an event to the model. While a swipe is in flight, focus changes are the Dock
@@ -345,7 +354,7 @@ impl State {
                     }
                 } else if !self.landing.path().iter().any(|&sp| server::is_current(sp)) {
                     // Off the swipe's way: the user went elsewhere.
-                    self.landing.cancel();
+                    self.landing.cancel(Instant::now());
                     self.model.apply(e);
                 }
             }
