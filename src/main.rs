@@ -101,8 +101,8 @@ fn focus(wid: u32) {
     }
 }
 
-/// Captures every listed window once with each capture call still present, one at a time,
-/// `WORKERS` at a time and all at once, and prints the timings. Never saves an image.
+/// Captures every listed window once with each capture call still present, 1, 4 and 8 at a
+/// time and all at once, and prints the timings. Never saves an image.
 fn thumbs() {
     if !thumbs::granted() {
         eprintln!("flit: Screen Recording is not granted");
@@ -130,7 +130,7 @@ fn thumbs() {
             println!("{}: not available", backend.name());
             continue;
         }
-        for workers in [1, thumbs::WORKERS, wids.len()] {
+        for workers in [1, 4, 8, wids.len()] {
             let shots = thumbs::capture(backend, &wids, scale, workers);
             let mode = format!("workers={workers}");
             for (s, w) in shots.iter().zip(&wins) {

@@ -42,22 +42,29 @@ struct Row {
 pub struct Grid {
     pub cols: usize,
     pub rows: usize,
-    /// Items shown at once.
+    /// Most items shown at once.
     pub cap: usize,
+    /// Items shown now.
+    pub shown: usize,
 }
 
 impl Grid {
     /// The grid for `n` items of `tile` (w, h) in `area` (w, h), using at most 90% of its
     /// width and 80% of its height and at most `MAX_ROWS` cells; one column unless `wrap`.
-    /// At least one cell.
+    /// Rows are as even as they can be (11 in rows of 8 are 6 and 5). At least one cell.
     pub fn fit(n: usize, tile: (f64, f64), area: (f64, f64), wrap: bool) -> Grid {
         let cells = |room: f64, side: f64| ((room - 2.0 * PAD) / side).floor().max(1.0) as usize;
-        let max_cols = if wrap { cells(area.0 * 0.9, tile.0) } else { 1 };
-        let max_rows = cells(area.1 * 0.8, tile.1);
-        let cols = n.clamp(1, max_cols).min(MAX_ROWS);
-        let cap = (cols * max_rows).min(MAX_ROWS);
-        let rows = n.min(cap).div_ceil(cols).max(1);
-        Grid { cols, rows, cap }
+        let max_cols = if wrap { cells(area.0 * 0.9, tile.0) } else { 1 }.min(MAX_ROWS);
+        let cap = (max_cols * cells(area.1 * 0.8, tile.1)).min(MAX_ROWS);
+        let shown = n.min(cap);
+        let rows = shown.div_ceil(max_cols).max(1);
+        let cols = shown.div_ceil(rows).max(1);
+        Grid {
+            cols,
+            rows,
+            cap,
+            shown,
+        }
     }
 
     /// The panel's size in points.
@@ -69,11 +76,13 @@ impl Grid {
     }
 
     /// The origin of cell `i`, counted left to right and top to bottom, in AppKit
-    /// coordinates (y runs up) for a panel `h` high.
+    /// coordinates (y runs up) for a panel `h` high. A short last row is centred.
     pub fn origin(&self, i: usize, tile: (f64, f64), h: f64) -> (f64, f64) {
         let (col, row) = (i % self.cols, i / self.cols);
+        let in_row = (self.shown - row * self.cols).min(self.cols);
+        let indent = (self.cols - in_row) as f64 * tile.0 / 2.0;
         (
-            PAD + col as f64 * tile.0,
+            PAD + indent + col as f64 * tile.0,
             h - PAD - (row as f64 + 1.0) * tile.1,
         )
     }
@@ -215,15 +224,15 @@ impl Panel {
         }
     }
 
-    /// Shows `image` as the thumbnail of `wid` for the rest of this opening, drawing it at
-    /// once if its cell is on screen.
+    /// Shows `image` as the thumbnail of `wid` for the rest of this opening. A cell on
+    /// screen is redrawn at the end of this run-loop pass, with any others that arrived in
+    /// it: a full redraw per thumbnail kept later ones waiting.
     pub fn set_thumb(&mut self, wid: u32, image: Retained<NSImage>) {
         let cell = self.row_wids.iter().position(|w| *w == wid);
         if self.visible
             && let Some(view) = cell.and_then(|i| self.rows[i].thumb.as_ref())
         {
             view.setImage(Some(&image));
-            self.panel.display();
         }
         self.thumbs.insert(wid, image);
     }
@@ -237,6 +246,11 @@ impl Panel {
             }
         }
         self.row_wids.clear();
+    }
+
+    /// Columns of the grid now shown; 1 for the list.
+    pub fn columns(&self) -> usize {
+        self.grid.cols
     }
 
     /// Forgets the cached icon of an app that quit.
@@ -290,10 +304,10 @@ impl Row {
             let y = (th - THUMB_H - m - TILE_ICON) / 2.0;
             (
                 rect(m, y, TILE_ICON, TILE_ICON),
-                // 1 pt below the icon's box, so the text sits on its centre.
+                // 2 pt below the icon's box, so the text sits on its centre.
                 rect(
                     m + TILE_ICON + 6.0,
-                    y - 1.0,
+                    y - 2.0,
                     tw - 2.0 * m - TILE_ICON - 6.0,
                     TILE_ICON,
                 ),
@@ -396,13 +410,20 @@ mod tests {
 
     #[test]
     fn tiles_wrap_into_rows() {
-        // 90% of 1512 = 1360.8 - 16 = 1344.8 / 220 = 6 columns.
+        // 90% of 1512 = 1360.8 - 16 = 1344.8 / 220 = 6 columns; 15 in 3 even rows of 5.
         let g = Grid::fit(15, TILE, (1512.0, 900.0), true);
-        assert_eq!((g.cols, g.rows), (6, 3));
+        assert_eq!((g.cols, g.rows), (5, 3));
         // 80% of 900 = 720 - 16 = 704 / 172 = 4 rows of 6.
         assert_eq!(g.cap, 24);
         let g = Grid::fit(5, TILE, (1512.0, 900.0), true);
         assert_eq!((g.cols, g.rows), (5, 1));
+    }
+
+    #[test]
+    fn rows_are_even() {
+        // 8 columns fit: 11 become 6 and 5, not 8 and 3.
+        let g = Grid::fit(11, TILE, (2000.0, 900.0), true);
+        assert_eq!((g.cols, g.rows), (6, 2));
     }
 
     #[test]
@@ -413,11 +434,29 @@ mod tests {
 
     #[test]
     fn origins_run_left_to_right_top_to_bottom() {
-        let g = Grid::fit(4, (10.0, 10.0), (1000.0, 1000.0), true);
-        let g = Grid { cols: 2, ..g };
+        let g = Grid {
+            cols: 2,
+            rows: 2,
+            cap: 4,
+            shown: 4,
+        };
         let h = 2.0 * 10.0 + 2.0 * PAD;
         assert_eq!(g.origin(0, (10.0, 10.0), h), (PAD, PAD + 10.0));
         assert_eq!(g.origin(1, (10.0, 10.0), h), (PAD + 10.0, PAD + 10.0));
         assert_eq!(g.origin(2, (10.0, 10.0), h), (PAD, PAD));
+    }
+
+    #[test]
+    fn short_last_row_is_centred() {
+        let g = Grid {
+            cols: 3,
+            rows: 2,
+            cap: 6,
+            shown: 4,
+        };
+        let h = 2.0 * 10.0 + 2.0 * PAD;
+        // One item in the last row, indented by one tile.
+        assert_eq!(g.origin(3, (10.0, 10.0), h), (PAD + 10.0, PAD));
+        assert_eq!(g.origin(0, (10.0, 10.0), h).0, PAD);
     }
 }

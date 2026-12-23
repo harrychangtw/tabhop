@@ -242,6 +242,10 @@ fn handle(c: Command, at: Instant) {
                 st.sel = mru::step(st.sel, d, st.items.len());
                 st.panel.select(&st.items, &st.names, st.sel);
             }
+            Command::Row(d) => {
+                st.sel = mru::step_row(st.sel, d, st.panel.columns(), st.items.len());
+                st.panel.select(&st.items, &st.names, st.sel);
+            }
             Command::Commit => st.commit(),
             Command::Cancel => st.close(),
             Command::Minimize => st.minimize(),
