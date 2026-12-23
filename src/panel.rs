@@ -21,10 +21,13 @@ const PAD: f64 = 8.0;
 const ICON: f64 = 32.0;
 /// Tiles with thumbnails on: the box, and the thumbnail and icon inside it.
 const TILE_W: f64 = 220.0;
-const TILE_H: f64 = 172.0;
+const TILE_H: f64 = 182.0;
 const THUMB_W: f64 = 200.0;
 const THUMB_H: f64 = 125.0;
-const TILE_ICON: f64 = 20.0;
+const TILE_ICON: f64 = 28.0;
+const TILE_FONT: f64 = 14.0;
+/// A label's height; its text draws from the top.
+const LABEL_H: f64 = 20.0;
 /// Rows (or tiles) built up front; also the most ever shown at once.
 const MAX_ROWS: usize = 24;
 /// Above the menu bar and the Dock, like the system switcher.
@@ -302,16 +305,18 @@ impl Row {
         let (icon_frame, label_frame, font) = if thumbs {
             let m = (tw - THUMB_W) / 2.0;
             let y = (th - THUMB_H - m - TILE_ICON) / 2.0;
+            // The text's middle sits about two thirds of a font size below the label's
+            // top; tuned by eye for 12 pt.
+            let label_y = y + TILE_ICON / 2.0 - LABEL_H + TILE_FONT * 2.0 / 3.0;
             (
                 rect(m, y, TILE_ICON, TILE_ICON),
-                // 2 pt below the icon's box, so the text sits on its centre.
                 rect(
-                    m + TILE_ICON + 6.0,
-                    y - 2.0,
-                    tw - 2.0 * m - TILE_ICON - 6.0,
-                    TILE_ICON,
+                    m + TILE_ICON + 8.0,
+                    label_y,
+                    tw - 2.0 * m - TILE_ICON - 8.0,
+                    LABEL_H,
                 ),
-                12.0,
+                TILE_FONT,
             )
         } else {
             (
@@ -413,8 +418,8 @@ mod tests {
         // 90% of 1512 = 1360.8 - 16 = 1344.8 / 220 = 6 columns; 15 in 3 even rows of 5.
         let g = Grid::fit(15, TILE, (1512.0, 900.0), true);
         assert_eq!((g.cols, g.rows), (5, 3));
-        // 80% of 900 = 720 - 16 = 704 / 172 = 4 rows of 6.
-        assert_eq!(g.cap, 24);
+        // 80% of 900 = 720 - 16 = 704 / 182 = 3 rows of 6.
+        assert_eq!(g.cap, 18);
         let g = Grid::fit(5, TILE, (1512.0, 900.0), true);
         assert_eq!((g.cols, g.rows), (5, 1));
     }
