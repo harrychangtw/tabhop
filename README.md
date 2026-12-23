@@ -6,7 +6,7 @@ most recently used first, each with a thumbnail, its app icon and its title. Wri
 
 - **A quick tap** switches to the previous window without showing anything. Hold Cmd to see the panel.
 - **Windows on other Spaces** open without macOS's slide.
-- **Zen Browser tabs** are one arrow key away.
+- **Zen Browser tabs** are one key away.
 - **Nothing polls while it is closed,** and no window is captured in the background.
 
 ## Numbers
@@ -22,7 +22,7 @@ are times and CPU time, not energy.
 | Last thumbnail in place | about 110 ms after Tab | `tabhop bench` with 15 windows, middle of three runs of 10 |
 | Memory | 19 MB idle, 30 MB at most | footprint over the CPU runs above |
 | Switch to a window on another Space | 31 to 38 ms, against 383 to 395 ms with macOS's slide | medians of 10 each way between two Spaces, before thumbnails were added |
-| Right arrow to Zen's tabs listed | 28 ms | median of 11 tries by hand, 2 or 3 tabs |
+| Key press to Zen's tabs listed | 28 ms | median of 11 tries by hand, 2 or 3 tabs |
 
 ## Install
 
@@ -79,7 +79,7 @@ Tabhop makes no network connections.
 | Cmd+Shift+Tab | Move to the previous window |
 | Left, Right | Move by one |
 | Up, Down | Move by a row of tiles, or by one in the list |
-| Right on a Zen window | List its tabs; Left goes back to the windows |
+| ` (backtick) on a Zen window | List its tabs; ` or Left goes back to the windows |
 | Release Cmd, or Return | Switch to the selected window |
 | Esc | Close without switching |
 | M | Minimise the selected window |
@@ -90,12 +90,12 @@ come last. A window you minimise with M stays minimised when you let go of Cmd.
 
 ### Zen tabs
 
-Press Right on a [Zen Browser](https://zen-browser.app) window to list its tabs, then release Cmd
+Press ` (backtick, the key above Tab) on a [Zen Browser](https://zen-browser.app) window to list its tabs, then release Cmd
 or press Return to go to one. Titles appear first and favicons a moment later. Zen's essentials,
 the pinned icons above every workspace, are left out.
 
 - **Compact mode:** Zen shows its tabs to other apps only while its sidebar is on screen. With the
-  sidebar hidden, the panel says so and keeps the window list.
+  sidebar hidden, backtick does nothing and the window list stays.
 - **Favicons** come from the session file that Zen saves in its profile folder
   (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and the
   file has changed. That file holds your open tabs; Tabhop keeps only the icons, in memory. A

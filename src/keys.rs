@@ -6,6 +6,8 @@ pub const KEY_RETURN: u16 = 36;
 pub const KEY_ESC: u16 = 53;
 pub const KEY_LEFT: u16 = 123;
 pub const KEY_RIGHT: u16 = 124;
+/// The backtick key, above Tab on a US layout.
+pub const KEY_GRAVE: u16 = 50;
 pub const KEY_DOWN: u16 = 125;
 pub const KEY_UP: u16 = 126;
 pub const KEY_M: u16 = 46;
@@ -41,8 +43,8 @@ pub enum Command {
         back: bool,
     },
     Move(i32),
-    /// Right arrow: into the selected window's tabs, or the next item.
-    Drill,
+    /// Backtick: into the selected Zen window's tabs, or back out of them.
+    Tabs,
     /// Left arrow: back to the window list, or the previous item.
     Back,
     /// Up or down a row: in a grid of tiles a whole row, in a list one item.
@@ -118,9 +120,9 @@ impl Switch {
                         KEY_UP => Some(Command::Row(-1)),
                         KEY_DOWN => Some(Command::Row(1)),
                         KEY_LEFT => Some(Command::Back),
-                        // Holding it moves on: only a fresh press opens a tab list.
-                        KEY_RIGHT if repeat => Some(Command::Move(1)),
-                        KEY_RIGHT => Some(Command::Drill),
+                        KEY_RIGHT => Some(Command::Move(1)),
+                        // Holding it toggles once, never back and forth.
+                        KEY_GRAVE if !repeat => Some(Command::Tabs),
                         // Holding M or Q acts once, never on the next row too.
                         KEY_M if !repeat => Some(Command::Minimize),
                         KEY_Q if !repeat => Some(Command::Quit),
@@ -258,8 +260,13 @@ mod tests {
         );
         assert_eq!(
             s.feed(down(KEY_RIGHT, true, false)),
-            eat(Some(Command::Drill))
+            eat(Some(Command::Move(1)))
         );
+        assert_eq!(
+            s.feed(down(KEY_GRAVE, true, false)),
+            eat(Some(Command::Tabs))
+        );
+        assert_eq!(s.feed(again(KEY_GRAVE)), eat(None));
         assert_eq!(
             s.feed(down(KEY_DOWN, true, false)),
             eat(Some(Command::Row(1)))
@@ -370,7 +377,6 @@ mod tests {
         let mut s = Switch::default();
         assert_eq!(s.feed(down(KEY_RIGHT, true, false)), PASS);
         s.feed(down(KEY_TAB, true, false));
-        // A repeat moves on rather than opening a tab list.
         assert_eq!(s.feed(again(KEY_RIGHT)), eat(Some(Command::Move(1))));
         assert_eq!(s.feed(Input::Up { key: KEY_RIGHT }), PASS);
     }

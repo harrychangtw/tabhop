@@ -92,7 +92,6 @@ struct TabRead {
     took: Duration,
 }
 
-const COMPACT_NOTE: &str = "Zen’s tabs are hidden in compact mode";
 const UNREAD_NOTE: &str = "Zen’s tabs could not be read";
 /// Longest wait, per Space swiped, for a swipe to land before the window is brought forward
 /// anyway; the Dock was measured to land one Space in 22 to 67 ms.
@@ -409,7 +408,7 @@ fn handle(c: Command, at: Instant) {
             Command::Open { back } => st.open(back, at),
             Command::Move(d) => st.step(d),
             Command::Row(d) => st.step_row(d),
-            Command::Drill => st.drill(at),
+            Command::Tabs => st.toggle_tabs(at),
             Command::Back => st.back(),
             Command::Commit => st.commit(),
             Command::Cancel => st.close(),
@@ -590,10 +589,14 @@ impl State {
         }
     }
 
-    /// Right arrow: reads a Zen window's tabs off the main thread; moves on otherwise, and
-    /// from a window just minimised with M, which stays minimised.
-    fn drill(&mut self, at: Instant) {
-        if self.tabs.is_some() || self.reading.is_some() {
+    /// Backtick: reads a Zen window's tabs off the main thread, or goes back from a tab list
+    /// to the windows. Does nothing on any other window, or on one just minimised with M.
+    fn toggle_tabs(&mut self, at: Instant) {
+        if self.tabs.is_some() {
+            self.back();
+            return;
+        }
+        if self.reading.is_some() {
             return;
         }
         let Some(w) = self
@@ -601,7 +604,6 @@ impl State {
             .get(self.sel)
             .filter(|w| !self.minimized_now.contains(&w.wid) && tabs::is_zen(w.pid))
         else {
-            self.step(1);
             return;
         };
         self.reads += 1;
@@ -643,8 +645,12 @@ impl State {
         let t = Instant::now();
         let rows = out.tabs.len();
         if out.tabs.is_empty() {
-            self.note = Some(if out.built { COMPACT_NOTE } else { UNREAD_NOTE });
             off_main(move || drop(out.tree));
+            if out.built {
+                // Compact mode: Zen hides its sidebar, and with it every tab. Nothing to show.
+                return;
+            }
+            self.note = Some(UNREAD_NOTE);
         } else {
             self.note = None;
             self.tabs = Some(TabView {
