@@ -7,21 +7,24 @@ use crate::landing::Landing;
 use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
-use crate::panel::Panel;
+use crate::panel::{self, Panel};
 use crate::server;
 use crate::tap;
+use crate::thumbs::{self, Backend, Shot};
 use crate::windows::{self, Window};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, sel};
+use objc2::{AnyThread, MainThreadMarker, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength,
 };
+use objc2_core_graphics::CGImage;
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSOperationQueue, NSString,
+    NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSOperationQueue, NSSize,
+    NSString,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +48,10 @@ struct State {
     generation: u64,
     /// The instant Space switch in flight.
     landing: Landing<Window>,
+    /// Thumbnails on open, with this capture call (`FLIT_THUMBS`, 010 spike).
+    thumbs: Option<Backend>,
+    /// Stops this opening's captures when it closes.
+    capturing: Option<thumbs::Cancel>,
     trace: Option<Trace>,
     _workspace: Workspace,
 }
@@ -58,12 +65,47 @@ struct Trace {
     started: Instant,
     pressed: Option<Instant>,
     listed_ms: f64,
+    shown: Option<Instant>,
+    /// Thumbnails of this opening still to come, and when the first and last arrived.
+    thumbs_left: usize,
+    thumb_first: Option<Instant>,
+    thumb_last: Option<Instant>,
+    thumb_images: usize,
+    /// One record per opening, for `flit bench`.
+    opens: Vec<OpenTimes>,
+}
+
+/// When one opening's panel and thumbnails were ready, in ms after the press.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpenTimes {
+    /// Panel drawn, not counting the hold before it shows (as 001 measured).
+    pub ready: Option<f64>,
+    /// Panel on screen, the hold included.
+    pub shown: Option<f64>,
+    /// Last thumbnail handed to its tile.
+    pub arrived: Option<f64>,
+    pub images: usize,
+    /// Largest memory footprint seen while it was open.
+    pub footprint_mb: f64,
+}
+
+impl OpenTimes {
+    /// When the last thumbnail could first be seen: on arrival, or with the panel if it
+    /// came before the panel showed. `None` unless both happened.
+    pub fn last_visible(&self) -> Option<f64> {
+        Some(self.shown?.max(self.arrived?))
+    }
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static KEEP: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
         const { RefCell::new(Vec::new()) };
+}
+
+/// This process's memory footprint, as Activity Monitor's Memory column shows it.
+fn footprint_mb() -> f64 {
+    crate::ffi::phys_footprint().unwrap_or(0) as f64 / (1024.0 * 1024.0)
 }
 
 fn ms(d: Duration) -> f64 {
@@ -82,6 +124,56 @@ pub fn run() {
     watch_trust();
     ensure_started();
     app.run();
+}
+
+/// Gap between bench openings, and how long each stays open.
+const BENCH_EVERY: Duration = Duration::from_millis(800);
+const BENCH_OPEN: Duration = Duration::from_millis(500);
+
+/// Opens the panel `n` times, invisibly and without the keyboard tap, as Cmd+Tab held for
+/// half a second would, then prints the median and worst times and exits. Thumbnails
+/// follow `FLIT_THUMBS`, as when running.
+pub fn bench(n: usize) {
+    let mtm = MainThreadMarker::new().expect("Flit must start on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    start(mtm, true);
+    STATE.with_borrow_mut(|s| {
+        if let Some(st) = s.as_mut() {
+            st.panel.set_invisible();
+        }
+    });
+    for i in 0..n {
+        let at = BENCH_EVERY * (i as u32 + 1);
+        after(at, || handle(Command::Open { back: false }, Instant::now()));
+        after(at + BENCH_OPEN, || handle(Command::Cancel, Instant::now()));
+    }
+    after(BENCH_EVERY * (n as u32 + 2), || {
+        STATE.with_borrow(|s| {
+            if let Some(tr) = s.as_ref().and_then(|st| st.trace.as_ref()) {
+                println!("{}", bench_summary(&tr.opens));
+            }
+        });
+        std::process::exit(0);
+    });
+    app.run();
+}
+
+/// One line: openings, panel-ready and last-thumbnail median and worst, peak footprint.
+pub fn bench_summary(opens: &[OpenTimes]) -> String {
+    let col =
+        |f: fn(&OpenTimes) -> Option<f64>| -> Vec<f64> { opens.iter().filter_map(f).collect() };
+    let (ready, seen) = (col(|o| o.ready), col(OpenTimes::last_visible));
+    let (rm, rw) = thumbs::median_max(&ready);
+    let (sm, sw) = thumbs::median_max(&seen);
+    let images: usize = opens.iter().map(|o| o.images).sum();
+    let peak = opens.iter().map(|o| o.footprint_mb).fold(0.0, f64::max);
+    format!(
+        "bench opens={} shown={} ready_median_ms={rm:.2} ready_worst_ms={rw:.2} with_thumbs={} last_thumb_visible_median_ms={sm:.2} last_thumb_visible_worst_ms={sw:.2} images={images} peak_footprint_mb={peak:.1}",
+        opens.len(),
+        ready.len(),
+        seen.len(),
+    )
 }
 
 /// Runs `f` on the main thread after `delay`, once.
@@ -107,7 +199,7 @@ fn ensure_started() {
     // Set again now: before the grant applied this may have failed.
     ax::set_global_timeout();
     if STATE.with_borrow(|s| s.is_none()) {
-        start(mtm);
+        start(mtm, std::env::var_os("FLIT_TRACE").is_some());
     }
     if !tap::running() && !tap::start(on_command) {
         eprintln!("flit: macOS refused the keyboard tap; retrying when the grant changes");
@@ -135,10 +227,14 @@ fn watch_trust() {
     KEEP.with_borrow_mut(|k| k.push(token));
 }
 
-fn start(mtm: MainThreadMarker) {
+fn start(mtm: MainThreadMarker, trace: bool) {
     let workspace = observe::start(on_event);
     let mut model = Model::load();
-    let mut panel = Panel::new(mtm);
+    let thumbs = std::env::var("FLIT_THUMBS")
+        .ok()
+        .and_then(|b| Backend::parse(&b))
+        .filter(|b| b.available() && thumbs::granted());
+    let mut panel = Panel::new(mtm, thumbs.is_some());
     panel.warm(&model.switch_list(), &model.app_names());
     let state = State {
         model,
@@ -150,10 +246,18 @@ fn start(mtm: MainThreadMarker) {
         minimized_now: HashSet::new(),
         generation: 0,
         landing: Landing::default(),
-        trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
+        thumbs,
+        capturing: None,
+        trace: trace.then(|| Trace {
             started: Instant::now(),
             pressed: None,
             listed_ms: 0.0,
+            shown: None,
+            thumbs_left: 0,
+            thumb_first: None,
+            thumb_last: None,
+            thumb_images: 0,
+            opens: Vec::new(),
         }),
         _workspace: workspace,
     };
@@ -193,6 +297,14 @@ fn on_event(e: Event) {
     });
 }
 
+fn on_thumb(g: u64, shot: Shot) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(st) = s.as_mut() {
+            st.thumb(g, shot);
+        }
+    });
+}
+
 /// Called on the tap thread; hands the command to the main thread.
 fn on_command(c: Command, at: Instant) {
     DispatchQueue::main().exec_async(move || handle(c, at));
@@ -214,6 +326,10 @@ fn handle(c: Command, at: Instant) {
                 st.sel = mru::step(st.sel, d, st.items.len());
                 st.panel.select(&st.items, &st.names, st.sel);
             }
+            Command::Row(d) => {
+                st.sel = mru::step_row(st.sel, d, st.panel.columns(), st.items.len());
+                st.panel.select(&st.items, &st.names, st.sel);
+            }
             Command::Commit => st.commit(),
             Command::Cancel => st.close(),
             Command::Minimize => st.minimize(),
@@ -228,13 +344,27 @@ impl State {
         self.items = self.model.switch_list();
         self.names = self.model.app_names();
         self.sel = mru::first_selection(self.items.len(), back);
+        self.panel.fit(self.items.len());
         self.open = true;
         self.generation += 1;
         if let Some(tr) = self.trace.as_mut() {
             tr.pressed = Some(at);
             tr.listed_ms = ms(t.elapsed());
+            tr.shown = None;
+            tr.thumbs_left = if self.thumbs.is_some() {
+                self.items.len()
+            } else {
+                0
+            };
+            tr.thumb_first = None;
+            tr.thumb_last = None;
+            tr.thumb_images = 0;
+            tr.opens.push(OpenTimes::default());
         }
         let g = self.generation;
+        if let Some(backend) = self.thumbs {
+            self.capture(backend, g);
+        }
         after(SHOW_DELAY, move || {
             STATE.with_borrow_mut(|s| {
                 if let Some(st) = s.as_mut() {
@@ -250,19 +380,88 @@ impl State {
         }
         let t = Instant::now();
         self.panel.show(&self.items, &self.names, self.sel);
-        if let Some(tr) = &self.trace
+        if let Some(tr) = self.trace.as_mut() {
+            tr.shown = Some(Instant::now());
+        }
+        if let Some(tr) = self.trace.as_mut()
             && let Some(p) = tr.pressed
         {
             let drawn = ms(t.elapsed());
             let waited = ms(t.duration_since(p)) - ms(SHOW_DELAY);
+            if let Some(o) = tr.opens.last_mut() {
+                o.ready = Some(waited + drawn);
+                o.shown = Some(ms(p.elapsed()));
+                o.footprint_mb = o.footprint_mb.max(footprint_mb());
+            }
             eprintln!(
-                "trace t={:.3} rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2}",
+                "trace t={:.3} rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2} footprint_mb={:.1}",
                 tr.started.elapsed().as_secs_f64(),
                 self.items.len(),
                 tr.listed_ms,
                 drawn,
                 waited + drawn,
                 ms(p.elapsed()),
+                footprint_mb(),
+            );
+        }
+    }
+
+    /// Starts capturing every listed window, from the moment of the press, so the hold
+    /// before the panel shows covers part of it. Each image lands in its row on arrival.
+    /// `WORKERS` at a time: one at a time takes two to three times as long, all at once
+    /// holds every full-size image at once.
+    fn capture(&mut self, backend: Backend, g: u64) {
+        let wids = self.items.iter().map(|w| w.wid).collect();
+        let scale = MainThreadMarker::new()
+            .and_then(panel::screen_under_mouse)
+            .map_or(2.0, |s| s.backingScaleFactor());
+        let on_shot = move |shot| DispatchQueue::main().exec_async(move || on_thumb(g, shot));
+        self.capturing = Some(thumbs::start(
+            backend,
+            wids,
+            scale,
+            thumbs::WORKERS,
+            on_shot,
+        ));
+    }
+
+    /// Puts one arrived thumbnail in its row; traces the opening once all have come.
+    fn thumb(&mut self, g: u64, shot: Shot) {
+        if !self.open || g != self.generation {
+            return;
+        }
+        let now = Instant::now();
+        let got = shot.image.is_some();
+        if let Some(img) = &shot.image {
+            let cg: &CGImage = unsafe { &*(img.0 as *const CGImage) };
+            let image = NSImage::initWithCGImage_size(NSImage::alloc(), cg, NSSize::new(0.0, 0.0));
+            self.panel.set_thumb(shot.wid, image);
+        }
+        let Some(tr) = self.trace.as_mut() else {
+            return;
+        };
+        tr.thumb_first.get_or_insert(now);
+        tr.thumb_last = Some(now);
+        tr.thumb_images += got as usize;
+        tr.thumbs_left = tr.thumbs_left.saturating_sub(1);
+        if tr.thumbs_left > 0 {
+            return;
+        }
+        if let (Some(p), Some(first), Some(last)) = (tr.pressed, tr.thumb_first, tr.thumb_last) {
+            let footprint = footprint_mb();
+            if let Some(o) = tr.opens.last_mut() {
+                o.arrived = Some(ms(last.duration_since(p)));
+                o.images = tr.thumb_images;
+                o.footprint_mb = o.footprint_mb.max(footprint);
+            }
+            eprintln!(
+                "thumbs t={:.3} rows={} images={} first_arrived_ms={:.2} last_arrived_ms={:.2} panel_shown_yet={} footprint_mb={footprint:.1}",
+                tr.started.elapsed().as_secs_f64(),
+                self.items.len(),
+                tr.thumb_images,
+                ms(first.duration_since(p)),
+                ms(last.duration_since(p)),
+                tr.shown.is_some() as u8,
             );
         }
     }
@@ -397,7 +596,11 @@ impl State {
     fn close(&mut self) {
         self.open = false;
         self.minimized_now.clear();
+        if let Some(c) = self.capturing.take() {
+            c.cancel();
+        }
         self.panel.hide();
+        self.panel.clear_thumbs();
         self.items.clear();
     }
 }
@@ -425,4 +628,62 @@ fn status_item(mtm: MainThreadMarker) -> Retained<NSStatusItem> {
     menu.addItem(&quit);
     item.setMenu(Some(&menu));
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_visible_waits_for_the_panel() {
+        let early = OpenTimes {
+            shown: Some(105.0),
+            arrived: Some(60.0),
+            ..OpenTimes::default()
+        };
+        assert_eq!(early.last_visible(), Some(105.0));
+        let late = OpenTimes {
+            shown: Some(105.0),
+            arrived: Some(130.0),
+            ..OpenTimes::default()
+        };
+        assert_eq!(late.last_visible(), Some(130.0));
+        let never_shown = OpenTimes {
+            arrived: Some(60.0),
+            ..OpenTimes::default()
+        };
+        assert_eq!(never_shown.last_visible(), None);
+    }
+
+    #[test]
+    fn summary_counts_and_medians() {
+        let o = |r: f64, s: f64, a: Option<f64>, f: f64| OpenTimes {
+            ready: Some(r),
+            shown: Some(s),
+            arrived: a,
+            images: a.map_or(0, |_| 5),
+            footprint_mb: f,
+        };
+        let line = bench_summary(&[
+            o(4.0, 104.0, Some(80.0), 20.0),
+            o(6.0, 106.0, Some(120.0), 25.0),
+            o(9.0, 109.0, None, 0.0),
+            OpenTimes::default(),
+        ]);
+        assert!(line.contains("opens=4 shown=3 "), "{line}");
+        assert!(
+            line.contains("ready_median_ms=6.00 ready_worst_ms=9.00"),
+            "{line}"
+        );
+        assert!(line.contains("with_thumbs=2 "), "{line}");
+        assert!(
+            line.contains("last_thumb_visible_median_ms=112.00"),
+            "{line}"
+        );
+        assert!(
+            line.contains("last_thumb_visible_worst_ms=120.00"),
+            "{line}"
+        );
+        assert!(line.contains("images=10 peak_footprint_mb=25.0"), "{line}");
+    }
 }

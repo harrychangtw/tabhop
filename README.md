@@ -71,6 +71,26 @@ Run from a terminal, these need the terminal itself to have the grant; through t
 they use Flit's: `open -W --stdout /dev/stdout target/Flit.app --args list`.
 `FLIT_TRACE=1` prints a latency line per panel shown to stderr.
 
+## Thumbnails (experiment)
+
+Off by default, and they need the Screen Recording permission (System Settings > Privacy &
+Security > Screen & System Audio Recording).
+
+```sh
+open -n -W --stdout /dev/stdout target/Flit.app --args thumbs   # time each capture call once
+open -n --env FLIT_THUMBS=sl target/Flit.app                     # panel with thumbnails
+```
+
+`flit thumbs` captures every listed window once with each call still on this macOS
+(`sck` ScreenCaptureKit, `cg` the deprecated CoreGraphics call, `sl` SkyLight's private
+call), in series and in parallel, and prints the timings. It never saves an image.
+`flit bench [N]` opens the panel N times (10 by default) invisibly, without the keyboard hook,
+and prints the median and worst panel-ready and last-thumbnail times; run it through the app
+bundle like `thumbs`, with `--env FLIT_THUMBS=sl` for thumbnails.
+`FLIT_THUMBS=sck|cg|sl` captures every listed window when the switcher opens and fills each
+row's thumbnail as it arrives. Nothing is captured while the panel is closed, and the images
+are dropped when it closes.
+
 ## Credits
 
 The remote-token sweep that reaches windows on other Spaces and the SkyLight focus records follow

@@ -13,6 +13,9 @@ pub struct CgWindow {
     pub wid: u32,
     pub pid: i32,
     pub onscreen: bool,
+    /// Size in points.
+    pub w: f64,
+    pub h: f64,
 }
 
 /// All layer-0 windows of reasonable size, front to back, on every Space.
@@ -44,6 +47,8 @@ pub fn cg_windows() -> Vec<CgWindow> {
                 wid: i64_of(CFDictionaryGetValue(d, kCGWindowNumber))? as u32,
                 pid: i64_of(CFDictionaryGetValue(d, kCGWindowOwnerPID))? as i32,
                 onscreen: bool_of(CFDictionaryGetValue(d, kCGWindowIsOnscreen)).unwrap_or(false),
+                w: b.w,
+                h: b.h,
             })
         })
         .collect()

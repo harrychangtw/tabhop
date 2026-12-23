@@ -41,6 +41,8 @@ pub enum Command {
         back: bool,
     },
     Move(i32),
+    /// Up or down a row: in a grid of tiles a whole row, in a list one item.
+    Row(i32),
     Commit,
     Cancel,
     /// Minimise the selected window; the panel stays open.
@@ -109,8 +111,10 @@ impl Switch {
                             self.open = false;
                             Some(Command::Commit)
                         }
-                        KEY_LEFT | KEY_UP => Some(Command::Move(-1)),
-                        KEY_RIGHT | KEY_DOWN => Some(Command::Move(1)),
+                        KEY_LEFT => Some(Command::Move(-1)),
+                        KEY_RIGHT => Some(Command::Move(1)),
+                        KEY_UP => Some(Command::Row(-1)),
+                        KEY_DOWN => Some(Command::Row(1)),
                         // Holding M or Q acts once, never on the next row too.
                         KEY_M if !repeat => Some(Command::Minimize),
                         KEY_Q if !repeat => Some(Command::Quit),
@@ -244,7 +248,7 @@ mod tests {
         );
         assert_eq!(
             s.feed(down(KEY_UP, true, false)),
-            eat(Some(Command::Move(-1)))
+            eat(Some(Command::Row(-1)))
         );
         assert_eq!(
             s.feed(down(KEY_RIGHT, true, false)),
@@ -252,7 +256,7 @@ mod tests {
         );
         assert_eq!(
             s.feed(down(KEY_DOWN, true, false)),
-            eat(Some(Command::Move(1)))
+            eat(Some(Command::Row(1)))
         );
         assert_eq!(
             s.feed(down(KEY_RETURN, true, false)),
