@@ -8,6 +8,8 @@ pub const KEY_LEFT: u16 = 123;
 pub const KEY_RIGHT: u16 = 124;
 pub const KEY_DOWN: u16 = 125;
 pub const KEY_UP: u16 = 126;
+pub const KEY_M: u16 = 46;
+pub const KEY_Q: u16 = 12;
 
 /// A keyboard event as the tap sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +31,16 @@ pub enum Input {
 /// What the switcher should do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    Open { back: bool },
+    Open {
+        back: bool,
+    },
     Move(i32),
     Commit,
     Cancel,
+    /// Minimise the selected window; the panel stays open.
+    Minimize,
+    /// Quit the selected window's app; the panel stays open.
+    Quit,
 }
 
 /// The tap's verdict on one event.
@@ -82,6 +90,8 @@ impl Switch {
                         }
                         KEY_LEFT | KEY_UP => Some(Command::Move(-1)),
                         KEY_RIGHT | KEY_DOWN => Some(Command::Move(1)),
+                        KEY_M => Some(Command::Minimize),
+                        KEY_Q => Some(Command::Quit),
                         // Any other key is swallowed so Cmd+Q or Cmd+W never reach an app
                         // behind the panel.
                         _ => None,
@@ -216,12 +226,27 @@ mod tests {
     #[test]
     fn other_keys_are_swallowed_only_while_open() {
         let mut s = Switch::default();
-        const KEY_Q: u16 = 12;
-        assert_eq!(s.feed(down(KEY_Q, true, false)), PASS);
-        assert_eq!(s.feed(Input::Up { key: KEY_Q }), PASS);
+        const KEY_W: u16 = 13;
+        assert_eq!(s.feed(down(KEY_W, true, false)), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_W }), PASS);
         assert_eq!(s.feed(down(KEY_ESC, false, false)), PASS);
         s.feed(down(KEY_TAB, true, false));
-        assert_eq!(s.feed(down(KEY_Q, true, false)), eat(None));
+        assert_eq!(s.feed(down(KEY_W, true, false)), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_W }), eat(None));
+    }
+
+    #[test]
+    fn m_and_q_act_on_the_selection_only_while_open() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_Q, true, false)), PASS);
+        assert_eq!(s.feed(down(KEY_M, true, false)), PASS);
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(
+            s.feed(down(KEY_M, true, false)),
+            eat(Some(Command::Minimize))
+        );
+        assert_eq!(s.feed(down(KEY_Q, true, false)), eat(Some(Command::Quit)));
+        assert!(s.is_open());
         assert_eq!(s.feed(Input::Up { key: KEY_Q }), eat(None));
     }
 

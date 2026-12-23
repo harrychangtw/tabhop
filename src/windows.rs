@@ -151,3 +151,15 @@ pub fn focus(w: &Window) {
     ax::set_bool(&w.el, "AXMain", true);
     ax::perform(&w.el, "AXRaise");
 }
+
+/// Minimises a window. False if the app refused.
+pub fn minimize(w: &Window) -> bool {
+    ax::set_bool(&w.el, "AXMinimized", true) == crate::ffi::kAXErrorSuccess
+}
+
+/// Asks an app to quit, as Cmd+Q would; it may still ask to save first.
+pub fn quit_app(pid: i32) {
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.terminate();
+    }
+}

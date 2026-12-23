@@ -147,6 +147,8 @@ fn handle(c: Command, at: Instant) {
             }
             Command::Commit => st.commit(),
             Command::Cancel => st.close(),
+            Command::Minimize => st.minimize(),
+            Command::Quit => st.quit(),
         }
     });
 }
@@ -202,6 +204,35 @@ impl State {
             self.model.touch(w.wid);
         }
         self.close();
+    }
+
+    /// Minimises the selected window and keeps its row, so the selection does not jump.
+    fn minimize(&mut self) {
+        let Some(w) = self.items.get_mut(self.sel) else {
+            return;
+        };
+        if !w.minimized && windows::minimize(w) {
+            w.minimized = true;
+            self.model.apply(Event::Minimized(w.wid, true));
+        }
+    }
+
+    /// Asks the selected window's app to quit and drops its rows. An app that refuses
+    /// (unsaved work) keeps its windows; they show again next time.
+    fn quit(&mut self) {
+        let Some(pid) = self.items.get(self.sel).map(|w| w.pid) else {
+            return;
+        };
+        windows::quit_app(pid);
+        self.items.retain(|w| w.pid != pid);
+        if self.items.is_empty() {
+            self.close();
+            return;
+        }
+        self.sel = self.sel.min(self.items.len() - 1);
+        if self.panel.visible {
+            self.panel.show(&self.items, &self.names, self.sel);
+        }
     }
 
     fn close(&mut self) {
