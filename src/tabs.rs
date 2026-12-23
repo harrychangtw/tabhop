@@ -4,7 +4,7 @@
 //! as VoiceOver does, and only for tabs on screen (not a hidden sidebar).
 
 use crate::ax;
-use crate::ffi::{Cf, array_items};
+use crate::ffi::{Cf, array_items, bool_of};
 use std::time::{Duration, Instant};
 
 /// How deep under the window the walk looks for tab groups.
@@ -29,7 +29,8 @@ pub struct FullTree {
 impl FullTree {
     pub fn on(pid: i32) -> FullTree {
         let app = ax::app_element(pid);
-        let switched_on = !ax::attr_bool(&app, ENHANCED_UI);
+        // Only a clear "off" is switched on: a failed read may hide another client's setting.
+        let switched_on = enhanced_ui(&app) == Some(false);
         if switched_on {
             // Gecko returns an error here yet applies the value.
             ax::set_bool(&app, ENHANCED_UI, true);
@@ -45,10 +46,26 @@ impl FullTree {
 
 impl Drop for FullTree {
     fn drop(&mut self) {
-        if self.switched_on {
-            ax::set_bool(&self.app, ENHANCED_UI, false);
+        if !self.switched_on {
+            return;
         }
+        // The setter's result says nothing (see `on`), so read the value back.
+        for _ in 0..CLEAR_TRIES {
+            ax::set_bool(&self.app, ENHANCED_UI, false);
+            if enhanced_ui(&self.app) == Some(false) {
+                return;
+            }
+        }
+        eprintln!("flit: could not switch the app's accessibility tree back off");
     }
+}
+
+/// Times `FullTree` tries to switch the tree back off.
+const CLEAR_TRIES: usize = 3;
+
+/// The app's `AXEnhancedUserInterface`, `None` if it could not be read.
+fn enhanced_ui(app: &Cf) -> Option<bool> {
+    ax::attr(app, ENHANCED_UI).and_then(|v| bool_of(v.0))
 }
 
 /// Reads the tabs under `win`, trying again until some are found or `wait` has passed.
@@ -145,9 +162,23 @@ pub fn selected(tab: &Cf) -> bool {
     ax::attr_bool(tab, "AXValue") || ax::attr_bool(tab, "AXSelected")
 }
 
-/// Shows a tab. False if the browser refused.
+/// Longest to wait for a pressed tab to report itself shown.
+const SHOW_WAIT: Duration = Duration::from_millis(300);
+
+/// Shows a tab and waits until the browser reports it shown: Gecko carries out a press
+/// later, so the tree must stay on until then. False if it refused or never showed it.
 pub fn press(tab: &Cf) -> bool {
-    ax::perform(tab, "AXPress") == crate::ffi::kAXErrorSuccess
+    if ax::perform(tab, "AXPress") != crate::ffi::kAXErrorSuccess {
+        return false;
+    }
+    let start = Instant::now();
+    while !selected(tab) {
+        if start.elapsed() >= SHOW_WAIT {
+            return false;
+        }
+        std::thread::sleep(RETRY_PAUSE);
+    }
+    true
 }
 
 #[cfg(test)]

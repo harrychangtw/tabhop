@@ -61,7 +61,7 @@ fn list(titles: bool) {
             })
             .collect();
         let title = if titles {
-            w.title.clone()
+            printable(&w.title)
         } else {
             format!("<{} chars>", w.title.chars().count())
         };
@@ -108,7 +108,7 @@ fn list_tabs(wid: u32, titles: bool) {
             i + 1,
             if tabs::selected(tab) { "* " } else { "  " },
             if titles {
-                title
+                printable(&title)
             } else {
                 format!("<{} chars>", title.chars().count())
             }
@@ -129,6 +129,19 @@ fn list_tabs(wid: u32, titles: bool) {
     );
 }
 
+/// `s` with control characters escaped, so a page's title cannot drive the terminal.
+fn printable(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
 /// How long to wait for tabs: only a tree just switched on may still be building.
 fn wait_for(tree: &tabs::FullTree) -> std::time::Duration {
     if tree.switched_on() {
@@ -145,7 +158,7 @@ fn switch_tab(wid: u32, n: usize) {
         let tree = tabs::FullTree::on(w.pid);
         match tabs::nth(tabs::read(&w.el, wait_for(&tree)).0.tabs, n) {
             Some(tab) if tabs::press(&tab) => Ok(()),
-            Some(_) => Err(format!("the browser refused to show tab {n}")),
+            Some(_) => Err(format!("the browser did not show tab {n}")),
             None => Err(format!("window {wid} has no tab {n}")),
         }
     };
@@ -172,4 +185,16 @@ fn window_or_exit(wid: u32) -> windows::Window {
         eprintln!("flit: no window {wid}");
         std::process::exit(1);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::printable;
+
+    #[test]
+    fn printable_escapes_control_characters_only() {
+        assert_eq!(printable("a\u{1b}]0;x\u{7}b"), "a\\u{1b}]0;x\\u{7}b");
+        assert_eq!(printable("Tab \"é\" 🙂"), "Tab \"é\" 🙂");
+        assert_eq!(printable("a\nb"), "a\\nb");
+    }
 }
