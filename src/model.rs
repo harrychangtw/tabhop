@@ -9,11 +9,16 @@ use crate::server;
 use crate::windows::{self, App, Window};
 use std::collections::{HashMap, HashSet};
 
+/// At most this many windows wait to be read again; sheets and popovers fill it fastest.
+const MAX_UNREADY: usize = 32;
+
 struct AppState {
     app: App,
     /// `None` until the app answers Accessibility; retried after launch and whenever it
     /// activates (cheap: no window read unless the observer then starts).
     observer: Option<AppObserver>,
+    /// Whether its windows were read since launch.
+    read: bool,
 }
 
 #[derive(Default)]
@@ -52,13 +57,17 @@ impl Model {
 
     /// The windows to list, in switcher order. Drops any whose close went unnoticed.
     pub fn switch_list(&mut self) -> Vec<Window> {
-        let alive = server::existing_ids();
-        let gone: Vec<u32> = self
-            .wins
-            .keys()
-            .filter(|w| !alive.contains(w))
-            .copied()
-            .collect();
+        // No list at all is a window-server hiccup, not every window closing at once.
+        let alive = server::existing_ids().unwrap_or_default();
+        let gone: Vec<u32> = if alive.is_empty() {
+            Vec::new()
+        } else {
+            self.wins
+                .keys()
+                .filter(|w| !alive.contains(w))
+                .copied()
+                .collect()
+        };
         for wid in gone {
             self.forget(wid);
         }
@@ -109,9 +118,16 @@ impl Model {
     /// windows if it is still unobserved or just became observed: without an observer
     /// nothing else would notice them. Runs after launch and on activation only.
     pub fn retry(&mut self, pid: i32) {
-        let unobserved = self.apps.get(&pid).is_some_and(|a| a.observer.is_none());
-        if unobserved {
-            self.observe(pid);
+        let Some(state) = self.apps.get(&pid) else {
+            return;
+        };
+        if state.observer.is_some() {
+            return;
+        }
+        let read = state.read;
+        // An app that never accepts an observer is read once, not on every activation:
+        // a read can block for the sweep's whole budget.
+        if self.observe(pid) || !read {
             self.read_windows_of(pid);
         }
     }
@@ -126,6 +142,7 @@ impl Model {
             }
             Event::Terminated(pid) => {
                 self.apps.remove(&pid);
+                self.unready.retain(|(p, _)| *p != pid);
                 let gone: Vec<u32> = self
                     .wins
                     .values()
@@ -161,7 +178,8 @@ impl Model {
             }
             Event::WindowCreated(pid, el) => match windows::read_window(pid, el.clone()) {
                 Some(w) => self.insert(w),
-                None => self.unready.push((pid, el)),
+                None if self.unready.len() < MAX_UNREADY => self.unready.push((pid, el)),
+                None => {}
             },
             Event::WindowGone(wid) => self.forget(wid),
             // Background apps change their focused window too (a closed dialog); only the
@@ -195,6 +213,7 @@ impl Model {
             AppState {
                 app,
                 observer: None,
+                read: false,
             },
         );
         self.observe(pid);
@@ -241,6 +260,9 @@ impl Model {
 
     /// Reads one app's windows on every Space.
     fn read_windows_of(&mut self, pid: i32) {
+        if let Some(a) = self.apps.get_mut(&pid) {
+            a.read = true;
+        }
         let elsewhere: HashSet<u32> = server::cg_windows()
             .into_iter()
             .filter(|w| w.pid == pid && !w.onscreen && !server::spaces_of(w.wid).is_empty())

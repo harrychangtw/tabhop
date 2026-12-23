@@ -144,12 +144,11 @@ pub fn bring_forward(pid: i32, wid: u32) -> bool {
 }
 
 /// Ids of every window the window server still has, on any Space.
-pub fn existing_ids() -> HashSet<u32> {
-    let Some(arr) = Cf::new(unsafe { CGWindowListCreate(kCGWindowListOptionAll, 0) }) else {
-        return HashSet::new();
-    };
+pub fn existing_ids() -> Option<HashSet<u32>> {
+    let arr = Cf::new(unsafe { CGWindowListCreate(kCGWindowListOptionAll, 0) })?;
     // The slots hold CGWindowIDs themselves, not CF objects.
     (0..unsafe { CFArrayGetCount(arr.0) })
         .map(|i| unsafe { CFArrayGetValueAtIndex(arr.0, i) } as usize as u32)
-        .collect()
+        .collect::<HashSet<u32>>()
+        .into()
 }

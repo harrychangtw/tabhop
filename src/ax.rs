@@ -132,9 +132,12 @@ pub fn token_sweep(pid: i32, wanted: &mut HashSet<u32>, budget: Duration) -> Vec
             continue;
         };
         unsafe { AXUIElementSetMessagingTimeout(el.0, TIMEOUT_S) };
+        // Children of a window report its id too; only the window itself will do.
         if let Some(wid) = window_id(&el)
-            && wanted.remove(&wid)
+            && wanted.contains(&wid)
+            && attr_string(&el, "AXRole").as_deref() == Some("AXWindow")
         {
+            wanted.remove(&wid);
             found.push((wid, el));
         }
     }

@@ -22,7 +22,7 @@ use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSObjectProtocol, NSOperationQueue, NSString,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,8 @@ struct State {
     names: HashMap<i32, String>,
     sel: usize,
     open: bool,
+    /// Windows minimised with M during this opening.
+    minimized_now: HashSet<u32>,
     /// Counts openings, so a late Show for an earlier one is ignored.
     generation: u64,
     trace: Option<Trace>,
@@ -137,6 +139,7 @@ fn start(mtm: MainThreadMarker) {
         names: HashMap::new(),
         sel: 0,
         open: false,
+        minimized_now: HashSet::new(),
         generation: 0,
         trace: std::env::var_os("FLIT_TRACE").map(|_| Trace {
             started: Instant::now(),
@@ -189,6 +192,13 @@ fn on_command(c: Command, at: Instant) {
 fn handle(c: Command, at: Instant) {
     STATE.with_borrow_mut(|s| {
         let Some(st) = s.as_mut() else { return };
+        if let Some(tr) = &st.trace {
+            eprintln!(
+                "command t={:.3} {c:?} queued_ms={:.3}",
+                tr.started.elapsed().as_secs_f64(),
+                ms(at.elapsed())
+            );
+        }
         match c {
             Command::Open { back } => st.open(back, at),
             Command::Move(d) => {
@@ -249,7 +259,10 @@ impl State {
     }
 
     fn commit(&mut self) {
-        if let Some(w) = self.items.get(self.sel) {
+        // A window just minimised with M stays minimised.
+        if let Some(w) = self.items.get(self.sel)
+            && !self.minimized_now.contains(&w.wid)
+        {
             windows::focus(w);
             self.model.touch(w.wid);
         }
@@ -263,6 +276,7 @@ impl State {
         };
         if !w.minimized && windows::minimize(w) {
             w.minimized = true;
+            self.minimized_now.insert(w.wid);
             self.model.apply(Event::Minimized(w.wid, true));
         }
     }
@@ -289,6 +303,7 @@ impl State {
 
     fn close(&mut self) {
         self.open = false;
+        self.minimized_now.clear();
         self.panel.hide();
         self.items.clear();
     }

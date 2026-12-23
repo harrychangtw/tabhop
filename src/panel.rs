@@ -6,10 +6,10 @@ use crate::windows::Window;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFont, NSImage, NSImageView, NSLineBreakMode,
-    NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSFont, NSImage, NSImageView,
+    NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen, NSTextField, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::collections::HashMap;
@@ -95,7 +95,7 @@ impl Panel {
 
     /// Fills the panel with `items`, `sel` highlighted, and shows it on the active screen.
     pub fn show(&mut self, items: &[Window], names: &HashMap<i32, String>, sel: usize) {
-        let Some(screen) = NSScreen::mainScreen(self.mtm) else {
+        let Some(screen) = screen_under_mouse(self.mtm) else {
             return;
         };
         let area = screen.visibleFrame();
@@ -220,4 +220,19 @@ fn app_icon(pid: i32) -> Retained<NSImage> {
     NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .and_then(|a| a.icon())
         .unwrap_or_default()
+}
+
+/// The screen the pointer is on, where the user is working; the menu-bar screen otherwise.
+fn screen_under_mouse(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+    let p = NSEvent::mouseLocation();
+    NSScreen::screens(mtm)
+        .iter()
+        .find(|s| {
+            let f = s.frame();
+            p.x >= f.origin.x
+                && p.x < f.origin.x + f.size.width
+                && p.y >= f.origin.y
+                && p.y < f.origin.y + f.size.height
+        })
+        .or_else(|| NSScreen::mainScreen(mtm))
 }
