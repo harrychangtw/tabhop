@@ -6,6 +6,7 @@ most recently used first, each with a thumbnail, its app icon and its title. Wri
 
 - **A quick tap** switches to the previous window without showing anything. Hold Cmd to see the panel.
 - **Windows on other Spaces** open without macOS's slide.
+- **Cmd+` (backtick)** switches within the app in front, and between tabs in Zen Browser.
 - **Zen Browser tabs** are one key away.
 - **Nothing polls while it is closed,** and no window is captured in the background.
 
@@ -77,9 +78,11 @@ Tabhop makes no network connections.
 | --- | --- |
 | Cmd+Tab | Open the panel, then move to the next window |
 | Cmd+Shift+Tab | Move to the previous window |
+| Cmd+` (backtick) | Open the panel with only the front app's windows, or in Zen the front window's tabs, then move to the next |
+| Cmd+Shift+` | Move to the previous one |
 | Left, Right, or J, L | Move by one |
 | Up, Down, or I, K | Move by a row of tiles, or by one in a plain list |
-| ` (backtick) on a Zen window | List its tabs; `, Left or J goes back to the windows |
+| ` on a Zen window, after Cmd+Tab | List its tabs; `, Left or J goes back to the windows |
 | K on a Zen window in the last row | List its tabs too |
 | Release Cmd, or Return | Switch to the selected window |
 | Esc | Close without switching |
@@ -88,14 +91,20 @@ Tabhop makes no network connections.
 | Q | Quit the selected window's app |
 | Shift+3, 4 or 5 | Take a screenshot as usual; Cmd+Shift+3 keeps the panel in it |
 
+Cmd+` replaces macOS's own shortcut for the next window of an app while Tabhop runs; no system
+setting is changed. A quick tap goes to the app's previous window, or in Zen to the tab used before
+this one. With nothing to switch to, it does nothing. With Ctrl or Option also held, the keys go to
+the app as usual.
+
 The panel opens on the screen under the pointer. Minimised windows and the windows of hidden apps
 come last. A window you minimise with M moves to the end of the list and stays minimised when you let go
 of Cmd. A window that asks to save before closing stays open.
 
 ### Zen tabs
 
-Press ` (backtick, the key above Tab) on a [Zen Browser](https://zen-browser.app) window to list
-its tabs, then release Cmd or press Return to go to one. Tabs are tiles like windows, or a plain
+In [Zen Browser](https://zen-browser.app), press Cmd+` to list the tabs of the window in front, the
+one used before selected. From the Cmd+Tab panel, press ` on any Zen window to list its tabs.
+Release Cmd or press Return to go to one. Tabs are tiles like windows, or a plain
 list without Screen Recording. Titles appear first, favicons and images a moment later.
 
 As in Zen's own Ctrl+Tab panel, the last used tab comes first. Essentials, the pinned icons above
@@ -112,7 +121,9 @@ every workspace, and other pinned tabs are listed only while their page is loade
   turns it on, and each use saves the tabs it shows. `browser.ctrlTab.maxPreviews`, optional, sets
   how many that is; it is 7 unless changed.
 - **Compact mode:** Zen shows its tabs to other apps only while its sidebar is on screen. With the
-  sidebar hidden, or no tab open, backtick does nothing and the window list stays.
+  sidebar hidden, or no tab open, ` does nothing in the Cmd+Tab panel. Cmd+` then lists Zen's
+  windows, as it does when a window has one tab; with a single window it does nothing. In the tab
+  list Cmd+` opens, Left and J go back to Zen's windows only if there is more than one.
 - **Favicons, order and which pinned tabs are open** come from the session file that Zen saves in its profile
   folder (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and
   the file has changed. Of your open tabs it keeps the icon, address, time of last use and whether
@@ -130,13 +141,14 @@ Click the stack of rectangles in the menu bar.
   refuses the change. Move Tabhop to `/Applications` before you turn this on.
 - **Hide from menu bar** takes the item away, and it stays away after a restart. To bring it
   back, open Tabhop again from Spotlight or Finder while it runs.
-- **Quit Tabhop** gives Cmd+Tab back to macOS at once. So does a crash: the keyboard hook lives
+- **Quit Tabhop** gives Cmd+Tab and Cmd+` back to macOS at once. So does a crash: the keyboard hook lives
   only in Tabhop's process.
 
 ## Known limits
 
 - Instant Space switching works with one display. With more, the normal slide is used.
-- Letters and backtick are the keys in those places on a US keyboard, whatever your layout.
+- Letters and backtick are the keys in those places on a US keyboard, whatever your layout:
+  backtick is the key above Tab there, and may be another key on yours.
 - At most 24 windows or tabs show at once; the panel scrolls to the rest.
 - With two Zen profiles running at once, Tabhop knows only the tabs of the one that saved its
   session last; the other's pinned tabs are left out and its icons are missing.
@@ -159,6 +171,7 @@ search for windows.
 | `src/panel.rs`, `src/menu.rs` | The panel and the menu-bar item |
 | `src/thumbs.rs` | One capture per window, started when Tab is pressed, four at a time, dropped when the panel closes |
 | `src/swipe.rs`, `src/landing.rs` | Reaching another Space with a synthetic trackpad swipe that the Dock completes at once |
+| `src/direct.rs` | What is pressed while the tab list that Cmd+` opens is still being read |
 | `src/tabs.rs` | Zen's tabs, read through Accessibility, and which are listed in what order |
 | `src/zen.rs`, `src/mozlz4.rs`, `src/images.rs` | What Zen keeps on disk about them (session file, page images), and decoding it off the main thread; page images are dropped when the panel closes |
 | `src/ffi.rs` | C declarations |
@@ -190,7 +203,7 @@ open -n -W --stdout "$(tty)" --stderr "$(tty)" target/Tabhop.app --args list
 | `dummies N` | Open N plain windows, so `bench` has a known number to list |
 
 To print a line of timings for each opening, quit any Tabhop that is running, since two would
-compete for Cmd+Tab, and start it with `TABHOP_TRACE=1`:
+compete for the keys, and start it with `TABHOP_TRACE=1`:
 
 ```sh
 open -n --env TABHOP_TRACE=1 --stderr "$(tty)" target/Tabhop.app

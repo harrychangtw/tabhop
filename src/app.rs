@@ -2,6 +2,7 @@
 //! all driven from the main thread.
 
 use crate::ax;
+use crate::direct::Direct;
 use crate::ffi::Cf;
 use crate::images;
 use crate::keys::Command;
@@ -59,6 +60,8 @@ struct State {
     tabs: Option<TabView>,
     /// The tab read in flight: its number and when its key was pressed.
     reading: Option<(u64, Instant)>,
+    /// Set while a tab list that opens in place of the windows is being read.
+    direct: Option<Direct>,
     /// Counts tab reads, so a late result for a dropped one is ignored.
     reads: u64,
     /// A line under the window list, such as why a window's tabs cannot be shown.
@@ -80,6 +83,8 @@ struct TabView {
     /// When its key was pressed.
     pressed: Instant,
     win: Window,
+    /// Opened in place of the windows, not from them.
+    direct: bool,
     tabs: Vec<TabRow>,
     sel: usize,
     /// The selection was moved. Until then the shown tab is left as it is.
@@ -193,7 +198,15 @@ pub fn bench(n: usize) {
     });
     for i in 0..n {
         let at = BENCH_EVERY * (i as u32 + 1);
-        after_exactly(at, || handle(Command::Open { back: false }, Instant::now()));
+        after_exactly(at, || {
+            handle(
+                Command::Open {
+                    back: false,
+                    same_app: false,
+                },
+                Instant::now(),
+            )
+        });
         after_exactly(at + BENCH_OPEN, || handle(Command::Cancel, Instant::now()));
     }
     after(BENCH_EVERY * (n as u32 + 2), || {
@@ -362,6 +375,7 @@ fn start(mtm: MainThreadMarker, trace: bool) {
         generation: 0,
         tabs: None,
         reading: None,
+        direct: None,
         reads: 0,
         note: None,
         landing: Landing::default(),
@@ -439,8 +453,11 @@ fn handle(c: Command, at: Instant) {
                 ms(at.elapsed())
             );
         }
+        if st.direct.as_mut().is_some_and(|d| d.take(c)) {
+            return;
+        }
         match c {
-            Command::Open { back } => st.open(back, at),
+            Command::Open { back, same_app } => st.open(back, same_app, at),
             Command::Move(d) => st.step(d),
             Command::Row(d) => st.step_row(d),
             Command::DownOrTabs { repeat } => st.down_or_tabs(repeat, at),
@@ -459,11 +476,34 @@ fn handle(c: Command, at: Instant) {
 }
 
 impl State {
-    fn open(&mut self, back: bool, at: Instant) {
+    /// Opens on every window, or with `same_app` on the front app's; for Zen that is the
+    /// tab list of its front window. The front app having nothing to switch to, it opens
+    /// empty and never shows.
+    fn open(&mut self, back: bool, same_app: bool, at: Instant) {
+        if self.open {
+            // The last one was still waiting for its tabs.
+            self.close();
+        }
         let t = Instant::now();
-        self.items = self.model.switch_list();
+        self.items = if same_app {
+            self.model.front_app_list()
+        } else {
+            self.model.switch_list()
+        };
+        let zen = same_app
+            && self
+                .items
+                .first()
+                .is_some_and(|w| !w.minimized && tabs::is_zen(w.pid));
+        if same_app && !zen && self.items.len() < 2 {
+            self.items.clear();
+        }
         self.names = self.model.app_names();
-        self.sel = mru::first_selection(self.items.len(), back);
+        self.sel = if zen {
+            0
+        } else {
+            mru::first_selection(self.items.len(), back)
+        };
         self.panel.fit(self.items.len());
         self.open = true;
         self.generation += 1;
@@ -485,6 +525,10 @@ impl State {
             tr.opens.push(OpenTimes::default());
         }
         let g = self.generation;
+        if zen {
+            self.direct = Some(Direct::new(back));
+            self.toggle_tabs(at);
+        }
         if let Some(backend) = backend {
             self.capture(backend, g);
         }
@@ -499,6 +543,10 @@ impl State {
 
     fn show(&mut self, g: u64) {
         if !self.open || g != self.generation || self.items.is_empty() {
+            return;
+        }
+        if let Some(d) = self.direct.as_mut() {
+            d.due = true;
             return;
         }
         let t = Instant::now();
@@ -519,7 +567,9 @@ impl State {
             eprintln!(
                 "trace t={:.3} rows={} listed_ms={:.2} drawn_ms={:.2} ready_ms={:.2} shown_after_press_ms={:.2} footprint_mb={:.1}",
                 tr.started.elapsed().as_secs_f64(),
-                self.items.len(),
+                self.tabs
+                    .as_ref()
+                    .map_or(self.items.len(), |v| v.tabs.len()),
                 tr.listed_ms,
                 drawn,
                 waited + drawn,
@@ -692,6 +742,9 @@ impl State {
         });
         if !spawned {
             self.reading = None;
+            if let Some(d) = self.direct.take() {
+                self.windows_instead(d, Some(UNREAD_NOTE));
+            }
         }
     }
 
@@ -705,6 +758,16 @@ impl State {
         self.reading = None;
         let t = Instant::now();
         let rows = out.tabs.len();
+        let direct = self.direct.take();
+        let shown: Vec<bool> = out.tabs.iter().map(|t| t.shown).collect();
+        let picked = direct.and_then(|d| d.tab(&shown));
+        if let Some(d) = direct.filter(|_| picked.is_none()) {
+            let unread = out.tabs.is_empty() && !out.built;
+            out.loading.cancel();
+            off_main(move || drop(out));
+            self.windows_instead(d, unread.then_some(UNREAD_NOTE));
+            return;
+        }
         if out.tabs.is_empty() {
             off_main(move || drop(out.tree));
             if out.built {
@@ -717,8 +780,9 @@ impl State {
             self.tabs = Some(TabView {
                 read: n,
                 pressed,
-                sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
-                moved: false,
+                direct: direct.is_some(),
+                sel: picked.unwrap_or_else(|| shown.iter().position(|&s| s).unwrap_or(0)),
+                moved: picked.is_some(),
                 tabs: out
                     .tabs
                     .into_iter()
@@ -736,7 +800,14 @@ impl State {
                 loading: out.loading,
             });
         }
-        self.draw();
+        match direct {
+            Some(d) => {
+                // For Up and Down before the panel shows.
+                self.panel.fit(rows);
+                self.resume(d);
+            }
+            None => self.draw(),
+        }
         if let Some(tr) = &self.trace {
             eprintln!(
                 "tabs t={:.3} rows={rows} built={} walks={} read_ms={:.2} drawn_ms={:.2} drawn_after_press_ms={:.2}",
@@ -747,6 +818,26 @@ impl State {
                 ms(t.elapsed()),
                 ms(pressed.elapsed()),
             );
+        }
+    }
+
+    /// Lists Zen's windows after all, when its front window has no other tab to list. With
+    /// one window there is nothing to switch to, and nothing shows.
+    fn windows_instead(&mut self, d: Direct, note: Option<&'static str>) {
+        if self.items.len() < 2 {
+            self.items.clear();
+        }
+        self.sel = d.window(self.items.len());
+        self.note = note;
+        self.resume(d);
+    }
+
+    /// Does what came due while the list was read: the switch, or showing the panel.
+    fn resume(&mut self, d: Direct) {
+        if d.commit {
+            self.commit();
+        } else if d.due {
+            self.show(self.generation);
         }
     }
 
@@ -803,15 +894,26 @@ impl State {
         }
     }
 
-    /// Left arrow: back from a tab list to the windows; moves back otherwise.
+    /// Left arrow: back from a tab list to the windows; moves back otherwise, as in a tab
+    /// list opened directly with no other window to go back to.
     fn back(&mut self) {
-        if let Some(v) = self.tabs.take() {
-            self.panel.clear_tab_thumbs();
-            self.draw();
-            discard(v);
+        let leaves = |v: &TabView| !v.direct || self.items.len() > 1;
+        if self.tabs.as_ref().is_some_and(leaves) {
+            self.leave_tabs();
         } else {
             self.step(-1);
         }
+    }
+
+    fn leave_tabs(&mut self) {
+        let Some(v) = self.tabs.take() else { return };
+        self.panel.clear_tab_thumbs();
+        if self.panel.visible {
+            self.draw();
+        } else {
+            self.panel.fit(self.items.len());
+        }
+        discard(v);
     }
 
     fn commit(&mut self) {
@@ -1002,17 +1104,20 @@ impl State {
             );
         }
         if v.tabs.is_empty() {
-            self.back();
+            self.leave_tabs();
             return;
         }
         v.sel = v.sel.min(v.tabs.len() - 1);
         v.moved = true;
-        self.draw();
+        if self.panel.visible {
+            self.draw();
+        }
     }
 
     fn close(&mut self) {
         self.open = false;
         self.reading = None;
+        self.direct = None;
         self.note = None;
         self.minimized_now.clear();
         if let Some(c) = self.capturing.take() {

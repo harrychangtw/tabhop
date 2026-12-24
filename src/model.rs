@@ -99,6 +99,14 @@ impl Model {
             .collect()
     }
 
+    /// The windows of the app in front, in switcher order; none if Tabhop does not list it.
+    pub fn front_app_list(&mut self) -> Vec<Window> {
+        let Some(front) = frontmost_pid() else {
+            return Vec::new();
+        };
+        mru::of_app(self.switch_list(), front, |w| w.pid)
+    }
+
     /// App names by pid, for rows whose window has no title.
     pub fn app_names(&self) -> HashMap<i32, String> {
         self.apps

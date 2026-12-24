@@ -83,6 +83,12 @@ pub fn first_selection(len: usize, back: bool) -> usize {
     }
 }
 
+/// The items of app `pid` only, in the order given.
+pub fn of_app<T>(mut items: Vec<T>, pid: i32, pid_of: impl Fn(&T) -> i32) -> Vec<T> {
+    items.retain(|i| pid_of(i) == pid);
+    items
+}
+
 /// Moves a selection by `delta` rows, wrapping at either end.
 pub fn step(sel: usize, delta: i32, len: usize) -> usize {
     if len == 0 {
@@ -217,6 +223,16 @@ mod tests {
         assert_eq!(first_selection(1, true), 0);
         assert_eq!(first_selection(5, false), 1);
         assert_eq!(first_selection(5, true), 4);
+    }
+
+    #[test]
+    fn of_app_keeps_one_apps_windows_in_order() {
+        // (window, app), most recent first.
+        let all = vec![(5, 1), (3, 2), (9, 1), (4, 3), (1, 1)];
+        let of = |pid| of_app(all.clone(), pid, |w| w.1);
+        assert_eq!(of(1), vec![(5, 1), (9, 1), (1, 1)]);
+        assert_eq!(of(3), vec![(4, 3)]);
+        assert!(of(7).is_empty());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The Cmd+Tab state machine: which key events to swallow and what each one asks the
+//! The Cmd+Tab and Cmd+backtick state machine: which key events to swallow and what each one asks the
 //! switcher to do. Pure: no macOS calls, so it is unit tested.
 
 pub const KEY_TAB: u16 = 48;
@@ -30,6 +30,8 @@ pub enum Input {
         key: u16,
         cmd: bool,
         shift: bool,
+        /// Whether Ctrl or Option is held.
+        other: bool,
         /// An autorepeat of a key already held down.
         repeat: bool,
     },
@@ -49,9 +51,11 @@ pub enum Input {
 pub enum Command {
     Open {
         back: bool,
+        /// With backtick: only the front app's windows, or Zen's tabs.
+        same_app: bool,
     },
     Move(i32),
-    /// Backtick: into the selected Zen window's tabs, or back out of them.
+    /// Backtick, opened with Cmd+Tab: into the selected Zen window's tabs, or back out of them.
     Tabs,
     /// Left arrow: back to the window list, or the previous item.
     Back,
@@ -87,6 +91,8 @@ const PASS: Verdict = Verdict {
 #[derive(Debug, Default)]
 pub struct Switch {
     open: bool,
+    /// Opened with backtick, which then moves on as Tab does.
+    same_app: bool,
     /// Keys whose key-down was swallowed and whose key-up must be too.
     held: Vec<u16>,
 }
@@ -103,6 +109,7 @@ impl Switch {
                 key,
                 cmd,
                 shift,
+                other,
                 repeat,
             } => {
                 if self.open && !cmd {
@@ -119,12 +126,22 @@ impl Switch {
                     // Cmd+Shift+3, 4 or 5 reach macOS, so the panel can be photographed.
                     return PASS;
                 }
-                let command = if key == KEY_TAB && cmd {
+                let advances = match key {
+                    KEY_TAB => true,
+                    KEY_GRAVE if self.open => self.same_app,
+                    KEY_GRAVE => !other,
+                    _ => false,
+                };
+                let command = if advances && cmd {
                     Some(if self.open {
                         Command::Move(if shift { -1 } else { 1 })
                     } else {
                         self.open = true;
-                        Command::Open { back: shift }
+                        self.same_app = key == KEY_GRAVE;
+                        Command::Open {
+                            back: shift,
+                            same_app: self.same_app,
+                        }
                     })
                 } else if self.open {
                     match key {
@@ -151,6 +168,9 @@ impl Switch {
                         // behind the panel.
                         _ => None,
                     }
+                } else if repeat && self.held.contains(&key) {
+                    // Still down after the switcher closed: not typing for the app.
+                    None
                 } else {
                     self.held.retain(|&k| k != key);
                     return PASS;
@@ -205,6 +225,7 @@ mod tests {
             key,
             cmd,
             shift,
+            other: false,
             repeat: false,
         }
     }
@@ -218,6 +239,7 @@ mod tests {
             key,
             cmd: true,
             shift: false,
+            other: false,
             repeat: true,
         }
     }
@@ -234,7 +256,10 @@ mod tests {
         let mut s = Switch::default();
         assert_eq!(
             s.feed(down(KEY_TAB, true, false)),
-            eat(Some(Command::Open { back: false }))
+            eat(Some(Command::Open {
+                back: false,
+                same_app: false
+            }))
         );
         assert!(s.is_open());
         assert_eq!(s.feed(Input::Up { key: KEY_TAB }), eat(None));
@@ -263,7 +288,10 @@ mod tests {
         let mut s = Switch::default();
         assert_eq!(
             s.feed(down(KEY_TAB, true, true)),
-            eat(Some(Command::Open { back: true }))
+            eat(Some(Command::Open {
+                back: true,
+                same_app: false
+            }))
         );
     }
 
@@ -472,5 +500,102 @@ mod tests {
             }
         );
         assert!(!s.is_open());
+    }
+
+    fn release() -> Verdict {
+        Verdict {
+            swallow: false,
+            command: Some(Command::Commit),
+        }
+    }
+
+    fn open_same_app(back: bool) -> Verdict {
+        eat(Some(Command::Open {
+            back,
+            same_app: true,
+        }))
+    }
+
+    #[test]
+    fn cmd_backtick_opens_moves_and_release_commits() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_GRAVE, true, false)), open_same_app(false));
+        assert_eq!(s.feed(Input::Up { key: KEY_GRAVE }), eat(None));
+        for key in [KEY_GRAVE, KEY_TAB] {
+            assert_eq!(s.feed(down(key, true, false)), eat(Some(Command::Move(1))));
+            assert_eq!(s.feed(again(key)), eat(Some(Command::Move(1))));
+            assert_eq!(s.feed(down(key, true, true)), eat(Some(Command::Move(-1))));
+            assert_eq!(s.feed(Input::Up { key }), eat(None));
+        }
+        assert_eq!(s.feed(down(KEY_W, true, false)), eat(Some(Command::Close)));
+        assert_eq!(s.feed(flags(false)), release());
+        assert!(!s.is_open());
+    }
+
+    #[test]
+    fn a_quick_backtick_tap_leaks_nothing() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_GRAVE, true, false)), open_same_app(false));
+        assert_eq!(s.feed(flags(false)), release());
+        // Cmd went up first: the key still down must not type backticks into the app.
+        let held = Input::Down {
+            key: KEY_GRAVE,
+            cmd: false,
+            shift: false,
+            other: false,
+            repeat: true,
+        };
+        assert_eq!(s.feed(held), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_GRAVE }), eat(None));
+        assert_eq!(s.feed(down(KEY_GRAVE, false, false)), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_GRAVE }), PASS);
+    }
+
+    #[test]
+    fn cmd_shift_backtick_opens_backwards() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_GRAVE, true, true)), open_same_app(true));
+    }
+
+    #[test]
+    fn backtick_goes_by_how_this_opening_began() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_GRAVE, true, false));
+        s.feed(flags(false));
+        s.feed(down(KEY_TAB, true, false));
+        assert_eq!(
+            s.feed(down(KEY_GRAVE, true, false)),
+            eat(Some(Command::Tabs))
+        );
+        assert_eq!(
+            s.feed(down(KEY_GRAVE, true, true)),
+            eat(Some(Command::Tabs))
+        );
+        s.feed(down(KEY_ESC, true, false));
+        assert_eq!(s.feed(down(KEY_GRAVE, true, false)), open_same_app(false));
+        assert_eq!(
+            s.feed(down(KEY_GRAVE, true, false)),
+            eat(Some(Command::Move(1)))
+        );
+    }
+
+    #[test]
+    fn backtick_with_ctrl_or_option_or_without_cmd_passes() {
+        let mut s = Switch::default();
+        let with_other = Input::Down {
+            key: KEY_GRAVE,
+            cmd: true,
+            shift: false,
+            other: true,
+            repeat: false,
+        };
+        assert_eq!(s.feed(with_other), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_GRAVE }), PASS);
+        assert_eq!(s.feed(down(KEY_GRAVE, false, false)), PASS);
+        assert_eq!(s.feed(down(KEY_GRAVE, false, true)), PASS);
+        assert!(!s.is_open());
+        // Once open, nothing reaches the app.
+        s.feed(down(KEY_GRAVE, true, false));
+        assert_eq!(s.feed(with_other), eat(Some(Command::Move(1))));
     }
 }

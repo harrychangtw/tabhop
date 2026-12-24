@@ -30,6 +30,8 @@ pub const kCGKeyboardEventAutorepeat: u32 = 8;
 pub const kCGEventSourceStateCombinedSessionState: i32 = 0;
 
 pub const kCGEventFlagMaskShift: u64 = 0x0002_0000;
+pub const kCGEventFlagMaskControl: u64 = 0x0004_0000;
+pub const kCGEventFlagMaskAlternate: u64 = 0x0008_0000;
 pub const kCGEventFlagMaskCommand: u64 = 0x0010_0000;
 
 pub const kCGImageAlphaPremultipliedFirst: u32 = 2;

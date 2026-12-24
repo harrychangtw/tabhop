@@ -2,6 +2,7 @@
 
 mod app;
 mod ax;
+mod direct;
 mod ffi;
 mod images;
 mod keys;

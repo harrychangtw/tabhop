@@ -1,5 +1,5 @@
-//! The keyboard event tap that takes over Cmd+Tab. It lives in this process only, so when
-//! Tabhop quits or crashes the system switcher works again with nothing to undo.
+//! The keyboard event tap that takes over Cmd+Tab and Cmd+backtick. It lives in this process only, so when
+//! Tabhop quits or crashes the system's own shortcuts work again with nothing to undo.
 #![allow(non_upper_case_globals)]
 
 use crate::ffi::*;
@@ -32,6 +32,7 @@ fn input_of(ty: u32, event: CGEventRef) -> Option<Input> {
             key: key(),
             cmd: cmd_held(flags),
             shift: flags & kCGEventFlagMaskShift != 0,
+            other: flags & (kCGEventFlagMaskControl | kCGEventFlagMaskAlternate) != 0,
             repeat: unsafe { CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) } != 0,
         }),
         kCGEventKeyUp => Some(Input::Up { key: key() }),
