@@ -34,6 +34,7 @@ pub const kCGEventFlagMaskCommand: u64 = 0x0010_0000;
 
 pub const kCGImageAlphaPremultipliedFirst: u32 = 2;
 pub const kCGBitmapByteOrder32Little: u32 = 2 << 12;
+pub const kCGColorSpaceModelRGB: i32 = 1;
 pub const kCGInterpolationMedium: i32 = 4;
 
 pub const kCFNumberSInt64Type: i32 = 4;
@@ -127,6 +128,9 @@ unsafe extern "C" {
     ) -> CFTypeRef;
     pub fn CGBitmapContextCreateImage(ctx: CFTypeRef) -> CFTypeRef;
     pub fn CGContextDrawImage(ctx: CFTypeRef, rect: CGRect, image: CFTypeRef);
+    pub fn CGImageGetColorSpace(image: CFTypeRef) -> CFTypeRef;
+    pub fn CGColorSpaceGetModel(space: CFTypeRef) -> i32;
+    pub fn CGColorSpaceSupportsOutput(space: CFTypeRef) -> bool;
     pub fn CGImageGetWidth(image: CFTypeRef) -> usize;
     pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
     pub fn CGContextSetInterpolationQuality(ctx: CFTypeRef, quality: i32);

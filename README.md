@@ -17,7 +17,7 @@ are times and CPU time, not energy.
 | What | Result | How |
 | --- | --- | --- |
 | CPU while idle | about 0.003% of one core, 0 idle wakeups | one 10-minute sample of the process's own counters |
-| CPU per opening | about 0.1 s | 20 openings with 7 windows, keys posted by a script; the system's capture service and WindowServer not counted |
+| CPU per opening | about 0.03 s | `tabhop bench 20` with 5 windows, start-up included, middle of three runs; the system's capture service and WindowServer not counted |
 | Tab to panel on screen | about 118 ms, of which 100 ms is the deliberate hold | median of the same kind of run, 20 openings, seen from outside the app |
 | Last thumbnail in place | about 110 ms after Tab | `tabhop bench` with 15 windows, middle of three runs of 10 |
 | Memory | 19 MB idle, 30 MB at most | footprint over the CPU runs above |

@@ -157,6 +157,21 @@ fn sl_grab(wid: u32) -> Option<Cf> {
     }
 }
 
+/// The colour space to redraw `image` in: its own, as converting every pixel to another costs
+/// more than scaling them; device RGB if its own is not one a canvas can have.
+fn canvas_space(image: &Cf) -> Option<Cf> {
+    unsafe {
+        let own = CGImageGetColorSpace(image.0);
+        if !own.is_null()
+            && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB
+            && CGColorSpaceSupportsOutput(own)
+        {
+            return Some(Cf::retain(own));
+        }
+        Cf::new(CGColorSpaceCreateDeviceRGB())
+    }
+}
+
 /// `image` redrawn at `size` pixels, so a held thumbnail costs kilobytes, not megabytes.
 pub fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
     let whole = CGRect {
@@ -171,7 +186,7 @@ pub fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
 /// A clear canvas of `size` pixels with `image` drawn in `at`.
 pub fn draw_on(size: (usize, usize), image: &Cf, at: CGRect) -> Option<Cf> {
     unsafe {
-        let cs = Cf::new(CGColorSpaceCreateDeviceRGB())?;
+        let cs = canvas_space(image)?;
         let ctx = Cf::new(CGBitmapContextCreate(
             std::ptr::null_mut(),
             size.0,
