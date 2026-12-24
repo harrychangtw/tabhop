@@ -111,6 +111,12 @@ pub fn step_row(sel: usize, delta: i32, cols: usize, len: usize) -> usize {
     }
 }
 
+/// Whether no row of a `cols`-wide grid of `len` items is below the selection's.
+pub fn on_last_row(sel: usize, cols: usize, len: usize) -> bool {
+    let cols = cols.max(1);
+    len == 0 || sel / cols >= (len - 1) / cols
+}
+
 /// The first row shown when only `cap` of `len` rows fit: the previous start, moved as
 /// little as needed to keep the selection in view.
 pub fn first_visible(sel: usize, len: usize, cap: usize, prev: usize) -> usize {
@@ -265,6 +271,17 @@ mod tests {
         assert_eq!(step_row(3, -1, 6, 11), 3);
         assert_eq!(step_row(8, 1, 6, 11), 8);
         assert_eq!(step_row(0, 1, 6, 0), 0);
+    }
+
+    #[test]
+    fn last_row_is_the_one_with_none_below() {
+        // 11 in rows of 6: 6 and 5.
+        assert!(!on_last_row(0, 6, 11) && !on_last_row(5, 6, 11));
+        assert!(on_last_row(6, 6, 11) && on_last_row(10, 6, 11));
+        assert!(on_last_row(0, 6, 3) && on_last_row(5, 6, 6));
+        // A list, and nothing at all.
+        assert!(!on_last_row(1, 1, 3) && on_last_row(2, 1, 3));
+        assert!(on_last_row(0, 1, 0) && on_last_row(0, 0, 1));
     }
 
     #[test]

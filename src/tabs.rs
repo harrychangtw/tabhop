@@ -211,7 +211,7 @@ const STEADY: Duration = Duration::from_millis(50);
 /// Walks a tree that may still be building until it is built, or `wait` has passed.
 /// `before` is the node count from before it was switched on. Tabs count once two walks in
 /// a row find as many, as a partly built tree may show only some; a walk finding none after
-/// one that found some is ignored. With no tabs, the tree is built once it is larger than
+/// one that found some is ignored. With no tabs, or a partial tab group, the tree is built once it is larger than
 /// `before` and its node count holds for `steady`.
 fn settle<N>(
     mut walk: impl FnMut(Option<&N>) -> Found<N>,
@@ -241,7 +241,7 @@ fn settle<N>(
             check_group = false;
         }
         let out_of_time = start.elapsed() + pause >= wait;
-        if !found.tabs.is_empty() {
+        if !found.tabs.is_empty() && !found.partial {
             let agrees = tabs.as_ref().map(|t| t.tabs.len()) == Some(found.tabs.len());
             if agrees || out_of_time {
                 return Read {
@@ -349,6 +349,9 @@ pub struct Found<N> {
     /// The outermost tab group holding every tab found, where a walk to check this one can
     /// start. `None` when no group, or more than one, holds them.
     pub group: Option<N>,
+    /// The essentials are all a tab group has: Zen always has more beside them, so the tree
+    /// is still being built.
+    pub partial: bool,
 }
 
 /// Finds the tabs under `root`: every `AXRadioButton` inside an `AXTabGroup`, depth first
@@ -362,9 +365,14 @@ pub fn find_tabs<N: Node>(root: N) -> Found<N> {
         visited: 0,
         groups: 0,
         group: None,
+        partial: false,
     };
     walk(root, 0, Place::default(), &mut found);
     found
+}
+
+fn is_tab(node: &impl Node) -> bool {
+    node.role().as_deref() == Some("AXRadioButton")
 }
 
 /// Where in the tree a node is.
@@ -405,11 +413,22 @@ fn walk<N: Node>(node: N, depth: usize, at: Place, found: &mut Found<N>) {
         essential,
     };
     let before = found.tabs.len();
+    let alone = is_group && children.len() == 1;
+    if essential && !at.essential && children.first().is_some_and(is_tab) {
+        // The essentials are tabs side by side: one look tells, where a walk would ask the
+        // browser about each, and most are not open.
+        found.visited += 1;
+        let tabs = children.into_iter().map(|node| Item { node, essential });
+        found.tabs.extend(tabs);
+        return;
+    }
     for child in children {
         walk(child, depth + 1, below, found);
     }
     // Every tab is inside some outermost group, so one that adds tabs holds them all only
     // if none were found before it; a later one adding more splits them.
+    found.partial |=
+        alone && found.tabs.len() > before && found.tabs[before..].iter().all(|t| t.essential);
     if is_group && !at.in_group && found.tabs.len() > before {
         found.group = (before == 0).then_some(node);
     }
@@ -652,6 +671,7 @@ mod tests {
                 visited,
                 groups: usize::from(tabs > 0),
                 group: (tabs > 0).then_some(()),
+                partial: false,
             }
         }
     }
@@ -804,6 +824,52 @@ mod tests {
     }
 
     #[test]
+    fn settle_waits_for_more_than_the_essentials() {
+        let essentials = T("AXGroup#zen-essentials", vec![tab("e1"), tab("e2")]);
+        let half = T("AXTabGroup", vec![essentials.clone()]);
+        let rest = T("AXGroup#zen-tabs-wrapper", vec![tab("1")]);
+        let whole = T("AXTabGroup", vec![essentials.clone(), rest]);
+        let empty = T(
+            "AXTabGroup",
+            vec![essentials, T("AXGroup#zen-tabs-wrapper", vec![])],
+        );
+        assert!(find_tabs(half.clone()).partial);
+        assert!(!find_tabs(whole.clone()).partial && !find_tabs(empty).partial);
+        let mut left = 3;
+        let walk = |_: Option<&T>| {
+            left -= 1;
+            find_tabs(if left > 0 {
+                half.clone()
+            } else {
+                whole.clone()
+            })
+        };
+        let r = settle(walk, 1, WAIT, Duration::ZERO, WAIT);
+        assert_eq!((r.found.tabs.len(), r.built), (3, true));
+    }
+
+    #[test]
+    fn essentials_cost_one_look_however_many() {
+        let essentials = (0..9).map(|_| tab("e")).collect();
+        let tree = T(
+            "AXTabGroup",
+            vec![T("AXGroup#zen-essentials", essentials), tab("1")],
+        );
+        READS.with(|r| r.set(0));
+        let found = find_tabs(tree);
+        // The tab group, the essentials, the first of them, and the other tab.
+        assert_eq!((found.tabs.len(), READS.with(Cell::get)), (10, 4));
+        // Nested deeper, they are still found.
+        let nested = T("AXGroup", vec![tab("e1"), tab("e2")]);
+        let tree = T(
+            "AXTabGroup",
+            vec![T("AXGroup#zen-essentials", vec![nested])],
+        );
+        let found = find_tabs(tree);
+        assert!(found.tabs.len() == 2 && found.tabs.iter().all(|t| t.essential));
+    }
+
+    #[test]
     fn essentials_and_pinned_tabs_are_listed_only_while_open() {
         let tabs = vec![
             (("essential", false, true), state(true, true, Some(3.0))),
@@ -853,6 +919,7 @@ mod tests {
                 visited: 50,
                 groups: 1,
                 group: Some(()),
+                partial: false,
             }
         };
         let r = settle(walk, 6, WAIT, Duration::from_secs(1), Duration::ZERO);
@@ -872,6 +939,7 @@ mod tests {
                 visited: 50,
                 groups: 1,
                 group: Some(()),
+                partial: false,
             }
         };
         let r = settle(walk, 6, WAIT, Duration::from_millis(1), Duration::ZERO);

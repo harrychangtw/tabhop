@@ -7,6 +7,7 @@
 //! the file changed. Nothing of Zen's is written.
 
 use crate::ffi::CC_MD5;
+use crate::mozlz4;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
@@ -14,6 +15,8 @@ use objc2_foundation::{
 };
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -67,10 +70,11 @@ pub fn session() -> Option<Arc<Session>> {
     if !fresh {
         // The old one goes first, so two are never held.
         *last = None;
-        let json = mozlz4(&std::fs::read(&path).ok()?)?;
+        let file = BufReader::with_capacity(64 * 1024, File::open(&path).ok()?);
+        let windows = mozlz4::member(file, "windows")?;
         *last = Some(Arc::new(Session {
             thumbs: thumbnails_dir(&library, &path)?,
-            tabs: tabs_by_id(&json),
+            tabs: tabs_by_id(&windows),
             path,
             saved,
         }));
@@ -136,15 +140,11 @@ fn thumbnail_name(url: &str) -> String {
     hex + ".png"
 }
 
-/// Every open tab with a `zenSyncId`, by it, from session JSON. Zen can show one tab in
+/// Every open tab with a `zenSyncId`, by it, from the session's `windows`. Zen can show one tab in
 /// several windows, each with a copy under the same id: the loaded one counts, or else the
 /// one used last.
-fn tabs_by_id(json: &[u8]) -> HashMap<String, Saved> {
+fn tabs_by_id(windows: &[u8]) -> HashMap<String, Saved> {
     let mut out: HashMap<String, Saved> = HashMap::new();
-    // Closed windows and tabs and the cookies are most of the file, and not wanted.
-    let Some(windows) = member(json, "windows") else {
-        return out;
-    };
     let data = NSData::with_bytes(windows);
     let Ok(windows) =
         NSJSONSerialization::JSONObjectWithData_options_error(&data, NSJSONReadingOptions::empty())
@@ -171,50 +171,6 @@ fn tabs_by_id(json: &[u8]) -> HashMap<String, Saved> {
         }
     }
     out
-}
-
-/// The JSON text of member `key` of the object `json`, which is not parsed beyond finding
-/// it. `None` if it is not there or cut short.
-fn member<'a>(json: &'a [u8], key: &str) -> Option<&'a [u8]> {
-    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
-    // Where the current member's name or value started, and whether its name is `key`.
-    let (mut start, mut wanted) = (0, false);
-    for (i, &b) in json.iter().enumerate() {
-        if in_string {
-            match b {
-                _ if escaped => escaped = false,
-                b'\\' => escaped = true,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' | b'[' => {
-                depth += 1;
-                if depth == 1 {
-                    start = i + 1;
-                }
-            }
-            b':' if depth == 1 => {
-                let name = json[start..i].trim_ascii();
-                wanted = name.strip_prefix(b"\"").and_then(|n| n.strip_suffix(b"\""))
-                    == Some(key.as_bytes());
-                start = i + 1;
-            }
-            b',' | b'}' | b']' if depth == 1 => {
-                if wanted {
-                    return Some(json[start..i].trim_ascii());
-                }
-                start = i + 1;
-                depth -= usize::from(b != b',');
-            }
-            b'}' | b']' => depth = depth.checked_sub(1)?,
-            _ => {}
-        }
-    }
-    None
 }
 
 /// The URL of the page a tab shows: of its history `entries`, the one at its 1-based
@@ -244,59 +200,6 @@ fn list(obj: Option<&AnyObject>) -> Vec<Retained<AnyObject>> {
 /// A JSON string's value.
 fn text(obj: Option<Retained<AnyObject>>) -> Option<String> {
     Some(obj?.downcast_ref::<NSString>()?.to_string())
-}
-
-/// Decodes Mozilla's `mozLz40` format: a magic, the decoded size, then one LZ4 block.
-fn mozlz4(file: &[u8]) -> Option<Vec<u8>> {
-    let body = file.strip_prefix(b"mozLz40\0")?;
-    let size = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
-    lz4_block(body.get(4..)?, size)
-}
-
-/// Decodes one LZ4 block of `size` bytes; `None` if it is malformed.
-fn lz4_block(src: &[u8], size: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(size);
-    let mut i = 0;
-    // A length nibble of 15 continues in bytes of 255 until a smaller one.
-    let more = |i: &mut usize, mut n: usize| -> Option<usize> {
-        if n == 15 {
-            loop {
-                let b = *src.get(*i)?;
-                *i += 1;
-                n += b as usize;
-                if b != 255 {
-                    break;
-                }
-            }
-        }
-        Some(n)
-    };
-    while i < src.len() {
-        let token = src[i];
-        i += 1;
-        let lit = more(&mut i, (token >> 4) as usize)?;
-        out.extend_from_slice(src.get(i..i.checked_add(lit)?)?);
-        i += lit;
-        if i == src.len() {
-            break;
-        }
-        let off = u16::from_le_bytes([*src.get(i)?, *src.get(i + 1)?]) as usize;
-        i += 2;
-        let len = more(&mut i, (token & 15) as usize)? + 4;
-        let start = out.len().checked_sub(off).filter(|_| off > 0)?;
-        if out.len() + len > size {
-            return None;
-        }
-        if len <= off {
-            out.extend_from_within(start..start + len);
-        } else {
-            // The match overlaps what it writes, so copy byte by byte.
-            for k in 0..len {
-                out.push(out[start + k]);
-            }
-        }
-    }
-    (out.len() == size).then_some(out)
 }
 
 /// The bytes of a base64 `data:` URI; `None` for any other URI.
@@ -334,40 +237,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lz4_literals_only() {
-        // One token: 5 literals, no match (the last sequence).
-        assert_eq!(lz4_block(b"\x50hello", 5).as_deref(), Some(&b"hello"[..]));
-    }
-
-    #[test]
-    fn lz4_overlapping_match_and_long_lengths() {
-        // "ab", then a match at offset 2 of 4 + 15 + 1 = 20 bytes, then literal "!".
-        let block = [0x2f, b'a', b'b', 2, 0, 1, 0x10, b'!'];
-        let mut want = b"ab".repeat(11);
-        want.push(b'!');
-        assert_eq!(lz4_block(&block, 23), Some(want));
-    }
-
-    #[test]
-    fn lz4_rejects_bad_offsets_and_sizes() {
-        // Offset 0, and an offset before the start.
-        assert!(lz4_block(&[0x10, b'a', 0, 0, 0x00], 6).is_none());
-        assert!(lz4_block(&[0x10, b'a', 5, 0, 0x00], 6).is_none());
-        // Truncated literals, and a size that does not match.
-        assert!(lz4_block(b"\x50hel", 5).is_none());
-        assert!(lz4_block(b"\x50hello", 6).is_none());
-    }
-
-    #[test]
-    fn mozlz4_needs_its_magic() {
-        let mut file = b"mozLz40\0".to_vec();
-        file.extend_from_slice(&5u32.to_le_bytes());
-        file.extend_from_slice(b"\x50hello");
-        assert_eq!(mozlz4(&file).as_deref(), Some(&b"hello"[..]));
-        assert!(mozlz4(&file[1..]).is_none());
-    }
-
-    #[test]
     fn base64_decodes_with_and_without_padding() {
         assert_eq!(base64("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
         assert_eq!(base64("aGVsbG8").as_deref(), Some(&b"hello"[..]));
@@ -387,10 +256,10 @@ mod tests {
 
     #[test]
     fn tabs_by_id_reads_every_open_window() {
-        let json = br#"{"windows":[
+        let json = br#"[
             {"tabs":[{"zenSyncId":"a","image":"data:x;base64,aGk="},{"zenSyncId":"b"}]},
             {"tabs":[{"image":"data:y;base64,aGk="},{"zenSyncId":"c","pinned":true,"requestedIndex":1,"lastAccessed":1798088517045,"index":1,"entries":[{"url":"https://c.example/"}]}]}
-        ],"_closedWindows":[{"tabs":[{"zenSyncId":"d","image":"data:w;base64,aGk="}]}]}"#;
+        ]"#;
         let tabs = tabs_by_id(json);
         let mut ids: Vec<&str> = tabs.keys().map(String::as_str).collect();
         ids.sort();
@@ -410,7 +279,7 @@ mod tests {
         let pending = r#"{"zenSyncId":"a","lastAccessed":2,"image":"y"}"#;
         let later = r#"{"zenSyncId":"a","lastAccessed":3,"image":"z"}"#;
         let icon = |first: &str, second: &str| {
-            let json = format!(r#"{{"windows":[{{"tabs":[{first}]}},{{"tabs":[{second}]}}]}}"#);
+            let json = format!(r#"[{{"tabs":[{first}]}},{{"tabs":[{second}]}}]"#);
             tabs_by_id(json.as_bytes()).remove("a").unwrap().icon
         };
         assert_eq!(icon(loaded, pending).as_deref(), Some("x"));
@@ -420,24 +289,11 @@ mod tests {
     }
 
     #[test]
-    fn member_finds_a_top_level_value() {
-        let json = br#"{"v":["a",1], "x":{"windows":"no"}, "s":"\"windows\":[", "windows" : [{"t":"]}\\"}] ,"z":1}"#;
-        assert_eq!(member(json, "windows"), Some(&br#"[{"t":"]}\\"}]"#[..]));
-        assert_eq!(member(json, "v"), Some(&br#"["a",1]"#[..]));
-        assert_eq!(member(json, "z"), Some(&b"1"[..]));
-        assert_eq!(member(json, "t"), None);
-        // Cut short, empty, and not an object.
-        assert_eq!(member(br#"{"windows":[{"#, "windows"), None);
-        assert_eq!(member(b"{}", "windows"), None);
-        assert_eq!(member(b"]", "windows"), None);
-    }
-
-    #[test]
     fn current_url_is_the_entry_at_index() {
         let url = |index: &str| {
             let json = format!(
-                r#"{{"windows":[{{"tabs":[{{"zenSyncId":"a",{index}
-                "entries":[{{"url":"1"}},{{"url":"2"}},{{"url":"3"}}]}}]}}]}}"#
+                r#"[{{"tabs":[{{"zenSyncId":"a",{index}
+                "entries":[{{"url":"1"}},{{"url":"2"}},{{"url":"3"}}]}}]}}]"#
             );
             tabs_by_id(json.as_bytes()).remove("a")?.url
         };

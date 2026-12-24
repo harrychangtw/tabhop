@@ -415,6 +415,7 @@ fn handle(c: Command, at: Instant) {
             Command::Open { back } => st.open(back, at),
             Command::Move(d) => st.step(d),
             Command::Row(d) => st.step_row(d),
+            Command::DownOrTabs => st.down_or_tabs(at),
             Command::Tabs => st.toggle_tabs(at),
             Command::Back => st.back(),
             Command::Commit => st.commit(),
@@ -595,6 +596,23 @@ impl State {
         }
     }
 
+    /// K: down a row, or from the last row of the windows into a Zen window's tabs.
+    fn down_or_tabs(&mut self, at: Instant) {
+        let last = mru::on_last_row(self.sel, self.panel.columns(), self.items.len());
+        if self.tabs.is_none() && last && self.selected_zen().is_some() {
+            self.toggle_tabs(at);
+        } else {
+            self.step_row(1);
+        }
+    }
+
+    /// The selected window, if it is Zen's and was not just minimised with M.
+    fn selected_zen(&self) -> Option<&Window> {
+        self.items
+            .get(self.sel)
+            .filter(|w| !self.minimized_now.contains(&w.wid) && tabs::is_zen(w.pid))
+    }
+
     /// Backtick: reads a Zen window's tabs off the main thread, or goes back from a tab list
     /// to the windows. Does nothing on any other window, or on one just minimised with M.
     fn toggle_tabs(&mut self, at: Instant) {
@@ -605,26 +623,24 @@ impl State {
         if self.reading.is_some() {
             return;
         }
-        let Some(w) = self
-            .items
-            .get(self.sel)
-            .filter(|w| !self.minimized_now.contains(&w.wid) && tabs::is_zen(w.pid))
-        else {
+        let Some(w) = self.selected_zen().cloned() else {
             return;
         };
         self.reads += 1;
         let n = self.reads;
         self.reading = Some((n, at));
-        let w = w.clone();
         let scale = screen_scale();
         let tiles = self.panel.tiles();
         let spawned = off_main(move || {
             let t = Instant::now();
             // Beside the tree, not after it: which tabs to list depends on both, and each
             // takes about as long.
-            let session = std::thread::spawn(zen::session);
+            let session = std::thread::Builder::new().spawn(zen::session);
             let (tree, read) = tabs::open(w.pid, &w.el);
-            let session = session.join().ok().flatten();
+            let session = match session {
+                Ok(thread) => thread.join().ok().flatten(),
+                Err(_) => zen::session(),
+            };
             let tabs = tabs::list(w.pid, read.found.tabs, session.as_deref());
             let ids: Vec<String> = tabs.iter().map(|t| t.id.clone()).collect();
             let loading = thumbs::Cancel::default();

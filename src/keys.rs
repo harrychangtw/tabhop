@@ -13,6 +13,11 @@ pub const KEY_UP: u16 = 126;
 pub const KEY_M: u16 = 46;
 pub const KEY_Q: u16 = 12;
 pub const KEY_W: u16 = 13;
+/// Movement under the right hand: I up, J left, K down, L right.
+pub const KEY_I: u16 = 34;
+pub const KEY_J: u16 = 38;
+pub const KEY_K: u16 = 40;
+pub const KEY_L: u16 = 37;
 pub const KEY_CMD_RIGHT: u16 = 54;
 /// 3, 4 and 5: with Cmd+Shift, macOS's screenshot keys.
 pub const KEY_SCREENSHOT: [u16; 3] = [20, 21, 23];
@@ -52,6 +57,8 @@ pub enum Command {
     Back,
     /// Up or down a row: in a grid of tiles a whole row, in a list one item.
     Row(i32),
+    /// Down a row, or from the last one into the selected Zen window's tabs.
+    DownOrTabs,
     Commit,
     Cancel,
     /// Minimise the selected window; the panel stays open.
@@ -126,10 +133,12 @@ impl Switch {
                             self.open = false;
                             Some(Command::Commit)
                         }
-                        KEY_UP => Some(Command::Row(-1)),
-                        KEY_DOWN => Some(Command::Row(1)),
-                        KEY_LEFT => Some(Command::Back),
-                        KEY_RIGHT => Some(Command::Move(1)),
+                        KEY_UP | KEY_I => Some(Command::Row(-1)),
+                        // Holding K only moves down, and never runs on into the tabs.
+                        KEY_K if !repeat => Some(Command::DownOrTabs),
+                        KEY_DOWN | KEY_K => Some(Command::Row(1)),
+                        KEY_LEFT | KEY_J => Some(Command::Back),
+                        KEY_RIGHT | KEY_L => Some(Command::Move(1)),
                         // Holding it toggles once, never back and forth.
                         KEY_GRAVE if !repeat => Some(Command::Tabs),
                         // Holding M, Q or W acts once, never on the next row too.
@@ -254,6 +263,23 @@ mod tests {
             s.feed(down(KEY_TAB, true, true)),
             eat(Some(Command::Open { back: true }))
         );
+    }
+
+    #[test]
+    fn ijkl_move_like_the_arrows() {
+        let mut s = Switch::default();
+        assert_eq!(s.feed(down(KEY_K, true, false)), PASS);
+        s.feed(down(KEY_TAB, true, false));
+        for (key, command) in [
+            (KEY_I, Command::Row(-1)),
+            (KEY_J, Command::Back),
+            (KEY_L, Command::Move(1)),
+            (KEY_K, Command::DownOrTabs),
+        ] {
+            assert_eq!(s.feed(down(key, true, false)), eat(Some(command)));
+        }
+        assert_eq!(s.feed(again(KEY_K)), eat(Some(Command::Row(1))));
+        assert_eq!(s.feed(again(KEY_L)), eat(Some(Command::Move(1))));
     }
 
     #[test]

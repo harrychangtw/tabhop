@@ -77,9 +77,10 @@ Tabhop makes no network connections.
 | --- | --- |
 | Cmd+Tab | Open the panel, then move to the next window |
 | Cmd+Shift+Tab | Move to the previous window |
-| Left, Right | Move by one |
-| Up, Down | Move by a row of tiles, or by one in a plain list |
-| ` (backtick) on a Zen window | List its tabs; ` or Left goes back to the windows |
+| Left, Right, or J, L | Move by one |
+| Up, Down, or I, K | Move by a row of tiles, or by one in a plain list |
+| ` (backtick) on a Zen window | List its tabs; `, Left or J goes back to the windows |
+| K on a Zen window in the last row | List its tabs too |
 | Release Cmd, or Return | Switch to the selected window |
 | Esc | Close without switching |
 | M | Minimise the selected window |
@@ -135,8 +136,10 @@ Click the stack of rectangles in the menu bar.
 ## Known limits
 
 - Instant Space switching works with one display. With more, the normal slide is used.
-- M and Q are the keys in those places on a US keyboard, whatever your layout.
+- Letters and backtick are the keys in those places on a US keyboard, whatever your layout.
 - At most 24 windows or tabs show at once; the panel scrolls to the rest.
+- With two Zen profiles running at once, Tabhop knows only the tabs of the one that saved its
+  session last; the other's pinned tabs are left out and its icons are missing.
 - Tabs are listed in Zen only, not in other browsers.
 - Thumbnails and Space switching use private macOS calls, which a macOS update can break. If the
   capture call goes away, Tabhop uses ScreenCaptureKit, which cannot see windows on other Spaces.
@@ -157,7 +160,7 @@ search for windows.
 | `src/thumbs.rs` | One capture per window, started when Tab is pressed, four at a time, dropped when the panel closes |
 | `src/swipe.rs`, `src/landing.rs` | Reaching another Space with a synthetic trackpad swipe that the Dock completes at once |
 | `src/tabs.rs` | Zen's tabs, read through Accessibility, and which are listed in what order |
-| `src/zen.rs`, `src/images.rs` | What Zen keeps on disk about them (session file, page images), and decoding it off the main thread; page images are dropped when the panel closes |
+| `src/zen.rs`, `src/mozlz4.rs`, `src/images.rs` | What Zen keeps on disk about them (session file, page images), and decoding it off the main thread; page images are dropped when the panel closes |
 | `src/ffi.rs` | C declarations |
 
 Zen exposes its tabs only while a client sets `AXEnhancedUserInterface` on it. Tabhop sets it when
@@ -182,7 +185,7 @@ open -n -W --stdout "$(tty)" --stderr "$(tty)" target/Tabhop.app --args list
 | `focus WID [--plain]` | Bring a window forward and time the Space change; `--plain` uses macOS's slide |
 | `space-jump N` | Swipe to Space N, as `list` numbers them |
 | `tabs WID [--titles]` | A Zen window's tabs |
-| `tab WID N` | Show tab N of a Zen window and bring it forward |
+| `tab WID N` | Show tab N of a Zen window, as `tabs` numbers them now, last used first, and bring it forward |
 | `bench [N]` | Open the panel N times unseen (10 by default) and print how long it took |
 | `dummies N` | Open N plain windows, so `bench` has a known number to list |
 

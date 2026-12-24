@@ -8,6 +8,7 @@ mod keys;
 mod landing;
 mod menu;
 mod model;
+mod mozlz4;
 mod mru;
 mod observe;
 mod panel;
