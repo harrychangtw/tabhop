@@ -127,6 +127,8 @@ unsafe extern "C" {
     ) -> CFTypeRef;
     pub fn CGBitmapContextCreateImage(ctx: CFTypeRef) -> CFTypeRef;
     pub fn CGContextDrawImage(ctx: CFTypeRef, rect: CGRect, image: CFTypeRef);
+    pub fn CGImageGetWidth(image: CFTypeRef) -> usize;
+    pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
     pub fn CGContextSetInterpolationQuality(ctx: CFTypeRef, quality: i32);
     pub fn CGPreflightScreenCaptureAccess() -> bool;
 }
@@ -198,8 +200,20 @@ unsafe extern "C" {
     pub fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: bool) -> i32;
 }
 
+#[link(name = "ImageIO", kind = "framework")]
+unsafe extern "C" {
+    pub fn CGImageSourceCreateWithData(data: CFTypeRef, options: CFTypeRef) -> CFTypeRef;
+    pub fn CGImageSourceCreateImageAtIndex(
+        source: CFTypeRef,
+        index: usize,
+        options: CFTypeRef,
+    ) -> CFTypeRef;
+}
+
 unsafe extern "C" {
     pub fn mach_absolute_time() -> u64;
+    /// CommonCrypto's MD5, 16 bytes into `digest`.
+    pub fn CC_MD5(data: *const c_void, len: u32, digest: *mut u8) -> *mut u8;
 }
 
 #[repr(C)]

@@ -2,19 +2,21 @@
 //! all driven from the main thread.
 
 use crate::ax;
-use crate::favicons;
+use crate::ffi::Cf;
+use crate::images;
 use crate::keys::Command;
 use crate::landing::Landing;
 use crate::menu::Menu;
 use crate::model::Model;
 use crate::mru;
 use crate::observe::{self, Event, Workspace};
-use crate::panel::{self, Panel, TabRow};
+use crate::panel::{self, Panel, TabRow, ThumbKey};
 use crate::server;
 use crate::tabs::{self, FullTree, Tab};
 use crate::tap;
 use crate::thumbs::{self, Backend, Shot};
 use crate::windows::{self, Window};
+use crate::zen::{self, Files};
 use block2::RcBlock;
 use dispatch2::{
     _dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchQueueGlobalPriority,
@@ -34,6 +36,7 @@ use objc2_foundation::{
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -77,10 +80,11 @@ struct TabView {
     win: Window,
     tabs: Vec<TabRow>,
     sel: usize,
-    /// The selection was moved. Until then the shown tab is left as it is: it may be one
-    /// the list leaves out (an essential).
+    /// The selection was moved. Until then the shown tab is left as it is.
     moved: bool,
     tree: FullTree,
+    /// Stops the reading of images for it once it closes.
+    loading: thumbs::Cancel,
 }
 
 /// What a tab read on the worker thread hands back.
@@ -90,6 +94,8 @@ struct TabRead {
     built: bool,
     walks: usize,
     took: Duration,
+    /// Stops the images that follow it.
+    loading: thumbs::Cancel,
 }
 
 const UNREAD_NOTE: &str = "Zen’s tabs could not be read";
@@ -499,9 +505,7 @@ impl State {
     /// holds every full-size image at once.
     fn capture(&mut self, backend: Backend, g: u64) {
         let wids = self.items.iter().map(|w| w.wid).collect();
-        let scale = MainThreadMarker::new()
-            .and_then(panel::screen_under_mouse)
-            .map_or(2.0, |s| s.backingScaleFactor());
+        let scale = screen_scale();
         let on_shot = move |shot| DispatchQueue::main().exec_async(move || on_thumb(g, shot));
         self.capturing = Some(thumbs::start(backend, wids, scale, on_shot));
     }
@@ -514,9 +518,8 @@ impl State {
         let now = Instant::now();
         let got = shot.image.is_some();
         if let Some(img) = &shot.image {
-            let cg: &CGImage = unsafe { &*(img.0 as *const CGImage) };
-            let image = NSImage::initWithCGImage_size(NSImage::alloc(), cg, NSSize::new(0.0, 0.0));
-            self.panel.set_thumb(shot.wid, image);
+            self.panel
+                .set_thumb(ThumbKey::Window(shot.wid), ns_image(img));
         }
         let Some(tr) = self.trace.as_mut() else {
             return;
@@ -612,25 +615,31 @@ impl State {
         let n = self.reads;
         self.reading = Some((n, at));
         let w = w.clone();
+        let scale = screen_scale();
+        let tiles = self.panel.tiles();
         let spawned = off_main(move || {
             let t = Instant::now();
+            // Beside the tree, not after it: which tabs to list depends on both, and each
+            // takes about as long.
+            let session = std::thread::spawn(zen::session);
             let (tree, read) = tabs::open(w.pid, &w.el);
+            let session = session.join().ok().flatten();
+            let (tabs, files): (Vec<Tab>, Vec<Files>) =
+                tabs::list(w.pid, read.found.tabs, session.as_deref())
+                    .into_iter()
+                    .unzip();
+            let loading = thumbs::Cancel::default();
             let out = TabRead {
-                tabs: tabs::list(w.pid, read.found.tabs),
+                tabs,
                 built: read.built,
                 walks: read.walks,
                 took: t.elapsed(),
                 tree,
+                loading: loading.clone(),
             };
-            let ids: Vec<String> = out.tabs.iter().map(|t| t.id.clone()).collect();
             on_main(move |st| st.tabs_read(n, w, out));
-            // Titles first; favicons, which may mean parsing Zen's session file, after.
-            if !ids.is_empty() {
-                let t = Instant::now();
-                let icons = favicons::for_tabs(&ids);
-                let took = t.elapsed();
-                on_main(move |st| st.tab_icons(n, icons, took));
-            }
+            // Titles first; decoding favicons and page images after.
+            load_images(n, files, scale, tiles, &loading);
         });
         if !spawned {
             self.reading = None;
@@ -640,6 +649,7 @@ impl State {
     /// Shows the tabs read for window `w`, or says why there are none.
     fn tabs_read(&mut self, n: u64, w: Window, out: TabRead) {
         let Some((_, pressed)) = self.reading.filter(|&(r, _)| r == n && self.open) else {
+            out.loading.cancel();
             off_main(move || drop(out));
             return;
         };
@@ -659,13 +669,21 @@ impl State {
                 read: n,
                 sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
                 moved: false,
-                win: w,
                 tabs: out
                     .tabs
                     .into_iter()
-                    .map(|tab| TabRow { tab, icon: None })
+                    .enumerate()
+                    .map(|(i, tab)| TabRow {
+                        tab,
+                        wid: w.wid,
+                        key: ThumbKey::Tab(n, i),
+                        icon: None,
+                        bare: false,
+                    })
                     .collect(),
+                win: w,
                 tree: out.tree,
+                loading: out.loading,
             });
         }
         self.draw();
@@ -683,24 +701,53 @@ impl State {
     }
 
     /// Puts the favicons read for tab read `n` on its rows, if its list is still open.
-    fn tab_icons(&mut self, n: u64, icons: Vec<(String, Vec<u8>)>, took: Duration) {
+    /// `icons` has one per tab listed, and whether an image of its page follows.
+    fn tab_icons(&mut self, n: u64, icons: Vec<(Option<Cf>, bool)>) {
         let Some(v) = self.tabs.as_mut().filter(|v| v.read == n) else {
             return;
         };
-        let found = icons.len();
-        let by_id: HashMap<String, Vec<u8>> = icons.into_iter().collect();
+        let count = |f: fn(&(Option<Cf>, bool)) -> bool| icons.iter().filter(|i| f(i)).count();
+        let (found, images) = (count(|i| i.0.is_some()), count(|i| i.1));
         for row in &mut v.tabs {
-            if let Some(bytes) = by_id.get(&row.tab.id) {
-                row.icon = image(bytes);
+            // By its place in the read: W may have closed a tab since.
+            if let ThumbKey::Tab(_, i) = row.key
+                && let Some((icon, image)) = icons.get(i)
+            {
+                row.icon = icon.as_ref().map(ns_image);
+                row.bare = !image;
             }
         }
         self.panel.refresh(&v.tabs, &self.names, v.sel);
         if let Some(tr) = &self.trace {
             eprintln!(
-                "favicons t={:.3} found={found} of={} read_ms={:.2}",
+                "favicons t={:.3} found={found} images={images} of={}",
                 tr.started.elapsed().as_secs_f64(),
-                v.tabs.len(),
-                ms(took),
+                icons.len(),
+            );
+        }
+    }
+
+    /// Puts the image of a page on the tab at `i` of tab read `n`, if its list is still
+    /// open; a tab whose image could not be read shows its icon instead.
+    fn tab_thumb(&mut self, n: u64, i: usize, image: Option<Cf>, last: bool) {
+        let Some(v) = self.tabs.as_mut().filter(|v| v.read == n) else {
+            return;
+        };
+        let key = ThumbKey::Tab(n, i);
+        match &image {
+            Some(img) => self.panel.set_thumb(key, ns_image(img)),
+            None => {
+                for row in v.tabs.iter_mut().filter(|r| r.key == key) {
+                    row.bare = true;
+                }
+                self.panel.refresh(&v.tabs, &self.names, v.sel);
+            }
+        }
+        if last && let Some(tr) = &self.trace {
+            eprintln!(
+                "tab_images t={:.3} footprint_mb={:.1}",
+                tr.started.elapsed().as_secs_f64(),
+                footprint_mb()
             );
         }
     }
@@ -708,6 +755,7 @@ impl State {
     /// Left arrow: back from a tab list to the windows; moves back otherwise.
     fn back(&mut self) {
         if let Some(v) = self.tabs.take() {
+            self.panel.clear_tab_thumbs();
             self.draw();
             discard(v);
         } else {
@@ -932,6 +980,7 @@ impl State {
 /// shown) and switches the tree off; its window is brought forward as any other is. A list
 /// whose selection never moved leaves the shown tab as it is.
 fn show_tab(v: TabView) {
+    v.loading.cancel();
     let tab = v
         .tabs
         .get(v.sel)
@@ -957,11 +1006,50 @@ fn on_main(f: impl FnOnce(&mut State) + Send + 'static) {
     });
 }
 
-/// An image from encoded bytes (PNG, ICO, SVG), `None` if AppKit cannot read them.
-fn image(bytes: &[u8]) -> Option<Retained<NSImage>> {
-    let data = objc2_foundation::NSData::with_bytes(bytes);
-    let img = NSImage::initWithData(NSImage::alloc(), &data)?;
-    img.isValid().then_some(img)
+/// A decoded image for AppKit, at its size in pixels.
+fn ns_image(image: &Cf) -> Retained<NSImage> {
+    let cg: &CGImage = unsafe { &*(image.0 as *const CGImage) };
+    NSImage::initWithCGImage_size(NSImage::alloc(), cg, NSSize::new(0.0, 0.0))
+}
+
+/// Pixels per point on the screen under the mouse.
+fn screen_scale() -> f64 {
+    MainThreadMarker::new()
+        .and_then(panel::screen_under_mouse)
+        .map_or(2.0, |s| s.backingScaleFactor())
+}
+
+/// Decodes the favicons of tab read `n`, then, with `tiles`, the images of its pages, and
+/// hands them to the panel: all favicons at once, each page image as it is ready. For a
+/// worker thread; stops once `loading` is cancelled.
+fn load_images(n: u64, files: Vec<Files>, scale: f64, tiles: bool, loading: &thumbs::Cancel) {
+    let icons = files
+        .iter()
+        .map(|f| {
+            let icon = f.icon.as_deref().filter(|_| !loading.cancelled());
+            (
+                icon.and_then(|bytes| images::icon(bytes, panel::LARGEST_ICON * scale)),
+                f.thumb.is_some(),
+            )
+        })
+        .collect();
+    on_main(move |st| st.tab_icons(n, icons));
+    if !tiles {
+        return;
+    }
+    let room = (panel::THUMB.0 * scale, panel::THUMB.1 * scale);
+    let pages: Vec<(usize, PathBuf)> = files
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, f.thumb?)))
+        .collect();
+    for (k, (i, path)) in pages.iter().enumerate() {
+        if loading.cancelled() {
+            return;
+        }
+        let (i, image, last) = (*i, images::png(path, room), k + 1 == pages.len());
+        on_main(move |st| st.tab_thumb(n, i, image, last));
+    }
 }
 
 /// Runs `f` on a new thread: tab reads, presses, and switching a tree off, each of which
@@ -975,6 +1063,7 @@ fn off_main(f: impl FnOnce() + Send + 'static) -> bool {
 
 /// Drops a tab list, switching its tree off off the main thread: that waits on the browser.
 fn discard(v: TabView) {
+    v.loading.cancel();
     let tree = v.tree;
     off_main(move || drop(tree));
 }

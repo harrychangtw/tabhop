@@ -1,7 +1,6 @@
 //! The switcher panel: built once, filled and shown on demand. A non-activating panel, so
 //! showing it never takes the focus from the window you are in. A list of rows; with
-//! thumbnails on, windows are a grid of tiles, thumbnail above icon and title; tabs are
-//! always a list.
+//! thumbnails on, a grid of tiles, thumbnail above icon and title.
 
 use crate::mru;
 use crate::tabs::Tab;
@@ -35,6 +34,13 @@ const TILE_H: f64 = 182.0;
 const THUMB_W: f64 = 200.0;
 const THUMB_H: f64 = 125.0;
 const TILE_ICON: f64 = 28.0;
+/// In place of a thumbnail there is none of: a card of the thumbnail box's size, and the
+/// icon on it.
+const CARD_ICON: f64 = 48.0;
+const CARD_RADIUS: f64 = 6.0;
+/// The room a thumbnail is drawn in, and the largest an icon is, in points.
+pub const THUMB: (f64, f64) = (THUMB_W, THUMB_H);
+pub const LARGEST_ICON: f64 = CARD_ICON;
 /// A label's height; its text draws from the top, its middle `LABEL_MID` below it.
 const LABEL_H: f64 = 20.0;
 const LABEL_MID: f64 = 9.0;
@@ -46,13 +52,22 @@ const TILE: (f64, f64) = (TILE_W, TILE_H);
 /// Above the menu bar and the Dock, like the system switcher.
 const LEVEL: isize = 101;
 
+/// Whose thumbnail an image is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThumbKey {
+    /// A window, by its id.
+    Window(u32),
+    /// A tab, by the tab read it came from and its place in it.
+    Tab(u64, usize),
+}
+
 /// Something the panel lists: a window or a tab.
 pub trait Entry {
-    /// Shown as tiles when thumbnails are on, not as a list.
-    const TILED: bool;
-    /// The window whose thumbnail its tile shows.
-    fn wid(&self) -> Option<u32> {
-        None
+    /// The thumbnails its tile may show, best first.
+    fn thumbs(&self) -> [Option<ThumbKey>; 2];
+    /// Known to have no thumbnail of its own, so its tile shows its icon on a card.
+    fn bare(&self) -> bool {
+        false
     }
     /// The app whose icon the row shows.
     fn pid(&self) -> i32;
@@ -65,10 +80,8 @@ pub trait Entry {
 }
 
 impl Entry for Window {
-    const TILED: bool = true;
-
-    fn wid(&self) -> Option<u32> {
-        Some(self.wid)
+    fn thumbs(&self) -> [Option<ThumbKey>; 2] {
+        [Some(ThumbKey::Window(self.wid)), None]
     }
 
     fn pid(&self) -> i32 {
@@ -84,14 +97,28 @@ impl Entry for Window {
     }
 }
 
-/// A tab and its favicon, once read.
+/// A tab, and its favicon once read.
 pub struct TabRow {
     pub tab: Tab,
+    /// The window it is in.
+    pub wid: u32,
+    /// The key of the image Zen saved of its page.
+    pub key: ThumbKey,
     pub icon: Option<Retained<NSImage>>,
+    /// Zen saved no image of its page, or none that can be read.
+    pub bare: bool,
 }
 
 impl Entry for TabRow {
-    const TILED: bool = false;
+    /// The shown tab is what its window looks like now; Zen's image may be old.
+    fn thumbs(&self) -> [Option<ThumbKey>; 2] {
+        let window = self.tab.shown.then_some(ThumbKey::Window(self.wid));
+        [window, Some(self.key)]
+    }
+
+    fn bare(&self) -> bool {
+        self.bare
+    }
 
     fn pid(&self) -> i32 {
         self.tab.pid
@@ -110,7 +137,14 @@ struct Row {
     bg: Retained<NSBox>,
     icon: Retained<NSImageView>,
     label: Retained<NSTextField>,
-    thumb: Option<Retained<NSImageView>>,
+    thumb: Option<Thumb>,
+}
+
+/// The upper part of a tile: a thumbnail, or a card with a large icon.
+struct Thumb {
+    view: Retained<NSImageView>,
+    card: Retained<NSBox>,
+    icon: Retained<NSImageView>,
 }
 
 /// How the shown items are laid out: `cols` columns of `tile`-sized cells.
@@ -172,19 +206,17 @@ pub struct Panel {
     /// A line of text under the rows, such as why a window's tabs cannot be shown.
     note: Retained<NSTextField>,
     icons: HashMap<i32, Retained<NSImage>>,
-    /// Windows are shown as tiles: thumbnails are on.
+    /// The cells are tiles, not rows: thumbnails are on.
     tiles: bool,
-    /// The cells are laid out as tiles now, not as rows.
-    tiled: bool,
     /// Cell size: a row, or a tile.
     tile: (f64, f64),
     grid: Grid,
     /// The panel's size, a note included.
     size: (f64, f64),
-    /// Thumbnails of the current opening, by window; empty when thumbnails are off.
-    thumbs: HashMap<u32, Retained<NSImage>>,
-    /// The window shown in each visible cell.
-    row_wids: Vec<u32>,
+    /// Thumbnails of the current opening; empty when thumbnails are off.
+    thumbs: HashMap<ThumbKey, Retained<NSImage>>,
+    /// The thumbnails each visible cell may show.
+    row_thumbs: Vec<[Option<ThumbKey>; 2]>,
     /// Index of the first item shown, when there are more than fit.
     first: usize,
     shown: usize,
@@ -196,7 +228,7 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
 }
 
 impl Panel {
-    /// The panel; windows are a grid of tiles with room for a thumbnail when `tiles`.
+    /// The panel; a grid of tiles with room for a thumbnail when `tiles`.
     pub fn new(mtm: MainThreadMarker, tiles: bool) -> Panel {
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -234,6 +266,7 @@ impl Panel {
         note.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         note.setHidden(true);
         root.addSubview(&note);
+        let tile = if tiles { TILE } else { ROW };
         Panel {
             mtm,
             panel,
@@ -242,12 +275,11 @@ impl Panel {
             note,
             icons: HashMap::new(),
             tiles,
-            tiled: false,
-            tile: ROW,
+            tile,
             grid: Grid::fit(0, ROW, (WIDTH, ROW_H), false),
             size: (WIDTH, ROW_H),
             thumbs: HashMap::new(),
-            row_wids: Vec::new(),
+            row_thumbs: Vec::new(),
             first: 0,
             shown: 0,
             visible: false,
@@ -263,7 +295,7 @@ impl Panel {
         sel: usize,
         note: Option<&str>,
     ) {
-        let Some(area) = self.lay_out(items.len(), E::TILED) else {
+        let Some(area) = self.lay_out(items.len()) else {
             return;
         };
         self.shown = items.len().min(self.grid.cap);
@@ -285,7 +317,7 @@ impl Panel {
         if let Some(text) = note {
             self.note.setStringValue(&NSString::from_str(text));
             self.note.setFrame(rect(
-                PAD + icon_x(self.tiled),
+                PAD + icon_x(self.tiles),
                 PAD + (ROW_H - 18.0) / 2.0,
                 w - 4.0 * PAD,
                 18.0,
@@ -334,50 +366,55 @@ impl Panel {
         }
     }
 
-    /// Shows `image` as the thumbnail of `wid` for the rest of this opening. A cell on
-    /// screen is redrawn at the end of this run-loop pass, with any others that arrived in
+    /// Whether the cells are tiles, with room for a thumbnail.
+    pub fn tiles(&self) -> bool {
+        self.tiles
+    }
+
+    /// Keeps `image` as a thumbnail for the rest of this opening. A cell on screen that may
+    /// show it is redrawn at the end of this run-loop pass, with any others that arrived in
     /// it: a full redraw per thumbnail kept later ones waiting.
-    pub fn set_thumb(&mut self, wid: u32, image: Retained<NSImage>) {
-        let cell = self.row_wids.iter().position(|w| *w == wid);
-        if self.visible
-            && let Some(view) = cell.and_then(|i| self.rows[i].thumb.as_ref())
-        {
-            view.setImage(Some(&image));
+    pub fn set_thumb(&mut self, key: ThumbKey, image: Retained<NSImage>) {
+        self.thumbs.insert(key, image);
+        if !self.visible {
+            return;
         }
-        self.thumbs.insert(wid, image);
+        for (row, keys) in self.rows.iter().zip(&self.row_thumbs) {
+            if keys.contains(&Some(key))
+                && let Some(thumb) = &row.thumb
+            {
+                thumb.show(best(&self.thumbs, keys));
+            }
+        }
     }
 
     /// Drops the thumbnails of the last opening.
     pub fn clear_thumbs(&mut self) {
         self.thumbs.clear();
-        for row in &self.rows {
-            if let Some(view) = &row.thumb {
-                view.setImage(None);
-            }
+        for thumb in self.rows.iter().filter_map(|r| r.thumb.as_ref()) {
+            thumb.show(None);
+            thumb.icon.setImage(None);
         }
-        self.row_wids.clear();
+        self.row_thumbs.clear();
+    }
+
+    /// Drops the thumbnails of a tab list left for the windows.
+    pub fn clear_tab_thumbs(&mut self) {
+        self.thumbs
+            .retain(|key, _| matches!(key, ThumbKey::Window(_)));
     }
 
     /// Lays the grid out for `n` windows. Called at the press, so Up and Down before the
     /// panel shows move by the columns it will have.
     pub fn fit(&mut self, n: usize) {
-        self.lay_out(n, Window::TILED);
+        self.lay_out(n);
     }
 
-    /// Lays out `n` cells, as tiles if `tiled` and thumbnails are on. Returns the visible
-    /// area of the screen under the mouse.
-    fn lay_out(&mut self, n: usize, tiled: bool) -> Option<NSRect> {
+    /// Lays out `n` cells. Returns the visible area of the screen under the mouse.
+    fn lay_out(&mut self, n: usize) -> Option<NSRect> {
         let area = screen_under_mouse(self.mtm)?.visibleFrame();
-        let tiled = tiled && self.tiles;
-        if tiled != self.tiled {
-            self.tiled = tiled;
-            self.tile = if tiled { TILE } else { ROW };
-            for row in &self.rows {
-                row.arrange(tiled);
-            }
-        }
         let room = (area.size.width, area.size.height);
-        self.grid = Grid::fit(n, self.tile, room, tiled);
+        self.grid = Grid::fit(n, self.tile, room, self.tiles);
         Some(area)
     }
 
@@ -392,7 +429,7 @@ impl Panel {
     }
 
     fn fill<E: Entry>(&mut self, items: &[E], names: &HashMap<i32, String>, sel: usize) {
-        self.row_wids.clear();
+        self.row_thumbs.clear();
         let (w, h) = self.size;
         // A note can make the panel wider than its grid.
         let indent = (w - self.grid.size(self.tile).0) / 2.0;
@@ -413,31 +450,84 @@ impl Panel {
             let (x, y) = self.grid.origin(i, self.tile, h);
             let selected = self.first + i == sel;
             row.place(x + indent, y, &icon, item.label(names), selected);
-            if let Some(wid) = item.wid() {
-                if let Some(view) = &row.thumb {
-                    view.setImage(self.thumbs.get(&wid).map(|t| &**t));
-                }
-                self.row_wids.push(wid);
+            let keys = item.thumbs();
+            if let Some(thumb) = &row.thumb {
+                thumb.set_card(item.bare().then_some(&*icon));
+                thumb.show(best(&self.thumbs, &keys));
             }
+            self.row_thumbs.push(keys);
         }
     }
 }
 
+/// The best of the thumbnails `keys` that has arrived.
+fn best<'a>(
+    thumbs: &'a HashMap<ThumbKey, Retained<NSImage>>,
+    keys: &[Option<ThumbKey>; 2],
+) -> Option<&'a NSImage> {
+    keys.iter()
+        .flatten()
+        .find_map(|k| thumbs.get(k))
+        .map(|t| &**t)
+}
+
+impl Thumb {
+    /// Laid out for the top of a tile.
+    fn new(mtm: MainThreadMarker) -> Thumb {
+        let m = (TILE_W - THUMB_W) / 2.0;
+        let frame = rect(m, TILE_H - m - THUMB_H, THUMB_W, THUMB_H);
+        let view = NSImageView::initWithFrame(mtm.alloc(), frame);
+        view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        let card = plain_box(mtm, frame, CARD_RADIUS);
+        card.setFillColor(&NSColor::quaternaryLabelColor());
+        card.setHidden(true);
+        let icon = NSImageView::initWithFrame(
+            mtm.alloc(),
+            rect(
+                (THUMB_W - CARD_ICON) / 2.0,
+                ((THUMB_H - CARD_ICON) / 2.0).floor(),
+                CARD_ICON,
+                CARD_ICON,
+            ),
+        );
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        if let Some(content) = card.contentView() {
+            content.addSubview(&icon);
+        }
+        Thumb { view, card, icon }
+    }
+
+    /// Shows `image`, or the card if there is none and the card has an icon.
+    fn show(&self, image: Option<&NSImage>) {
+        self.view.setImage(image);
+        self.card
+            .setHidden(image.is_some() || self.icon.image().is_none());
+    }
+
+    /// Puts `icon` on the card, or none for a tile that has no card.
+    fn set_card(&self, icon: Option<&NSImage>) {
+        self.icon.setImage(icon);
+    }
+}
+
+/// A box without a border or title, filled when not transparent.
+fn plain_box(mtm: MainThreadMarker, frame: NSRect, radius: f64) -> Retained<NSBox> {
+    let b = NSBox::initWithFrame(mtm.alloc(), frame);
+    b.setBoxType(NSBoxType::Custom);
+    b.setBorderWidth(0.0);
+    b.setCornerRadius(radius);
+    b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    b.setContentViewMargins(NSSize::new(0.0, 0.0));
+    b
+}
+
 impl Row {
-    /// A cell, laid out as a row; `tiles` gives it a thumbnail for when it is a tile.
+    /// A cell: a tile with a thumbnail if `tiles`, else a row.
     fn new(mtm: MainThreadMarker, root: &NSView, tiles: bool) -> Row {
-        let bg = NSBox::initWithFrame(mtm.alloc(), rect(PAD, 0.0, ROW.0, ROW.1));
-        bg.setBoxType(NSBoxType::Custom);
-        bg.setBorderWidth(0.0);
-        bg.setCornerRadius(7.0);
+        let size = if tiles { TILE } else { ROW };
+        let bg = plain_box(mtm, rect(PAD, 0.0, size.0, size.1), 7.0);
         bg.setFillColor(&NSColor::selectedContentBackgroundColor());
-        bg.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
-        bg.setContentViewMargins(NSSize::new(0.0, 0.0));
-        let thumb = tiles.then(|| {
-            let v = NSImageView::initWithFrame(mtm.alloc(), rect(0.0, 0.0, THUMB_W, THUMB_H));
-            v.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-            v
-        });
+        let thumb = tiles.then(|| Thumb::new(mtm));
         let icon = NSImageView::initWithFrame(mtm.alloc(), rect(0.0, 0.0, ICON, ICON));
         // Every icon fills the same box, whatever size its image says it is: favicons come
         // as 16 px ICOs, 256 px PNGs or SVGs of any size.
@@ -447,7 +537,8 @@ impl Row {
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         if let Some(content) = bg.contentView() {
             if let Some(t) = &thumb {
-                content.addSubview(t);
+                content.addSubview(&t.card);
+                content.addSubview(&t.view);
             }
             content.addSubview(&icon);
             content.addSubview(&label);
@@ -460,7 +551,7 @@ impl Row {
             label,
             thumb,
         };
-        row.arrange(false);
+        row.arrange(tiles);
         row
     }
 
@@ -488,14 +579,8 @@ impl Row {
                 ),
             )
         };
-        self.bg.setFrameSize(NSSize::new(tw, th));
         self.icon.setFrame(icon);
         self.label.setFrame(label);
-        if let Some(view) = &self.thumb {
-            let m = (tw - THUMB_W) / 2.0;
-            view.setFrame(rect(m, th - m - THUMB_H, THUMB_W, THUMB_H));
-            view.setHidden(!tiled);
-        }
     }
 
     fn place(&self, x: f64, y: f64, icon: &NSImage, title: &str, selected: bool) {
@@ -566,6 +651,19 @@ pub fn screen_under_mouse(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_and_window_thumbnails_do_not_collide() {
+        let keys = [
+            ThumbKey::Window(7),
+            ThumbKey::Tab(7, 0),
+            ThumbKey::Tab(0, 7),
+            // The same place in a later read is another tab.
+            ThumbKey::Tab(8, 0),
+        ];
+        let distinct: std::collections::HashSet<ThumbKey> = keys.into();
+        assert_eq!(distinct.len(), keys.len());
+    }
 
     #[test]
     fn list_is_one_column() {

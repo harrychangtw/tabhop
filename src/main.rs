@@ -2,8 +2,8 @@
 
 mod app;
 mod ax;
-mod favicons;
 mod ffi;
+mod images;
 mod keys;
 mod landing;
 mod menu;
@@ -17,6 +17,7 @@ mod tabs;
 mod tap;
 mod thumbs;
 mod windows;
+mod zen;
 
 use std::collections::{HashMap, HashSet};
 
@@ -251,23 +252,31 @@ fn list_tabs(wid: u32, titles: bool) {
     let t = std::time::Instant::now();
     let (tree, read) = tabs::open(w.pid, &w.el);
     let walked = t.elapsed();
+    let session = zen::session();
+    let parsed = t.elapsed();
     let found = read.found;
-    for (i, tab) in found.tabs.iter().enumerate() {
-        let title = tabs::title(tab);
+    let all = found.tabs.len();
+    let listed = tabs::list(w.pid, found.tabs, session.as_deref());
+    for (i, (tab, files)) in listed.iter().enumerate() {
         println!(
-            "{:>3} {}{}",
+            "{:>3} {}{}{}",
             i + 1,
-            if tabs::selected(tab) { "* " } else { "  " },
+            if tab.shown { "* " } else { "  " },
             if titles {
-                printable(&title)
+                printable(&tab.title)
             } else {
-                format!("<{} chars>", title.chars().count())
+                format!("<{} chars>", tab.title.chars().count())
+            },
+            if files.thumb.is_some() {
+                " [image]"
+            } else {
+                ""
             }
         );
     }
     println!(
-        "{} tabs in {:.1} ms ({} nodes, {} {}; with titles {:.1} ms)",
-        found.tabs.len(),
+        "{} of {all} tabs in {:.1} ms ({} nodes, {} {}; session file {:.1} ms; with titles {:.1} ms)",
+        listed.len(),
         walked.as_secs_f64() * 1e3,
         found.visited,
         read.walks,
@@ -276,23 +285,16 @@ fn list_tabs(wid: u32, titles: bool) {
         } else {
             "walks, tree already on"
         },
+        (parsed - walked).as_secs_f64() * 1e3,
         t.elapsed().as_secs_f64() * 1e3
     );
-    let ids: Vec<String> = tabs::list(w.pid, found.tabs.clone())
-        .into_iter()
-        .map(|t| t.id)
-        .collect();
-    for _ in 0..2 {
-        let t = std::time::Instant::now();
-        let icons = favicons::for_tabs(&ids);
-        println!(
-            "{} of {} favicons in {:.1} ms",
-            icons.len(),
-            ids.len(),
-            t.elapsed().as_secs_f64() * 1e3
-        );
-    }
-    if found.tabs.is_empty() && read.built {
+    let has = |f: fn(&zen::Files) -> bool| listed.iter().filter(|(_, files)| f(files)).count();
+    println!(
+        "{} with a favicon, {} with an image",
+        has(|f| f.icon.is_some()),
+        has(|f| f.thumb.is_some())
+    );
+    if all == 0 && read.built {
         println!("the tree is built but shows no tabs: the sidebar is hidden (compact mode)");
     }
 }
@@ -315,8 +317,9 @@ fn switch_tab(wid: u32, n: usize) {
     let w = window_or_exit(wid);
     let pressed = {
         let (_tree, read) = tabs::open(w.pid, &w.el);
-        match tabs::nth(read.found.tabs, n) {
-            Some(tab) if tabs::press(&tab) => Ok(()),
+        let session = zen::session();
+        match tabs::nth(tabs::list(w.pid, read.found.tabs, session.as_deref()), n) {
+            Some((tab, _)) if tabs::press(&tab.el) => Ok(()),
             Some(_) => Err(format!("the browser did not show tab {n}")),
             None => Err(format!("window {wid} has no tab {n}")),
         }

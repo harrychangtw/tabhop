@@ -158,7 +158,7 @@ fn sl_grab(wid: u32) -> Option<Cf> {
 }
 
 /// `image` redrawn at `size` pixels, so a held thumbnail costs kilobytes, not megabytes.
-fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
+pub fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
     unsafe {
         let cs = Cf::new(CGColorSpaceCreateDeviceRGB())?;
         let ctx = Cf::new(CGBitmapContextCreate(

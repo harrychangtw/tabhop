@@ -5,6 +5,7 @@
 
 use crate::ax;
 use crate::ffi::{Cf, array_items, bool_of, cfarray, cfstr, string_of};
+use crate::zen::{Files, Session};
 use objc2_app_kit::NSRunningApplication;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -326,14 +327,21 @@ impl Node for Cf {
     }
 }
 
-/// The DOM id of Zen's essentials, the pinned icons above every workspace. Their tabs are
-/// left out of the list.
+/// The DOM id of Zen's essentials, the pinned icons above every workspace.
 const ESSENTIALS: &str = "zen-essentials";
+
+/// A tab a walk found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item<N> {
+    pub node: N,
+    /// One of Zen's essentials.
+    pub essential: bool,
+}
 
 /// What a walk found and what it cost.
 pub struct Found<N> {
     /// Tabs in tree order, which is the order the browser shows them in.
-    pub tabs: Vec<N>,
+    pub tabs: Vec<Item<N>>,
     /// Nodes whose role was read.
     pub visited: usize,
     /// Tab groups seen.
@@ -345,8 +353,9 @@ pub struct Found<N> {
 
 /// Finds the tabs under `root`: every `AXRadioButton` inside an `AXTabGroup`, depth first
 /// down to `MAX_DEPTH`. Zen nests them in groups (essentials, then the workspace's tabs).
-/// Never descends into web content (`AXWebArea`), the costly part of a browser's tree, into
-/// a tab, or into the essentials group, whose id is the only one read.
+/// Never descends into web content (`AXWebArea`), the costly part of a browser's tree, or
+/// into a tab. Only the groups right under a tab group have their id read, to know the
+/// essentials.
 pub fn find_tabs<N: Node>(root: N) -> Found<N> {
     let mut found = Found {
         tabs: Vec::new(),
@@ -354,41 +363,54 @@ pub fn find_tabs<N: Node>(root: N) -> Found<N> {
         groups: 0,
         group: None,
     };
-    walk(root, 0, false, false, &mut found);
+    walk(root, 0, Place::default(), &mut found);
     found
 }
 
-/// `in_group`: under a tab group; `top`: a tab group's direct child.
-fn walk<N: Node>(node: N, depth: usize, in_group: bool, top: bool, found: &mut Found<N>) {
+/// Where in the tree a node is.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    /// Under a tab group.
+    in_group: bool,
+    /// A tab group's direct child.
+    top: bool,
+    /// Under Zen's essentials.
+    essential: bool,
+}
+
+fn walk<N: Node>(node: N, depth: usize, at: Place, found: &mut Found<N>) {
     found.visited += 1;
-    let was_in_group = in_group;
     let (role, children) = if depth < MAX_DEPTH {
         node.role_and_children()
     } else {
         (node.role(), Vec::new())
     };
-    let in_group = match role.as_deref() {
+    let is_group = role.as_deref() == Some("AXTabGroup");
+    let essential = match role.as_deref() {
         Some("AXWebArea") => return,
-        Some("AXGroup") if top && node.id().as_deref() == Some(ESSENTIALS) => return,
-        Some("AXRadioButton") if in_group => {
-            found.tabs.push(node);
+        Some("AXRadioButton") if at.in_group => {
+            found.tabs.push(Item {
+                node,
+                essential: at.essential,
+            });
             return;
         }
-        Some("AXTabGroup") => {
-            found.groups += 1;
-            true
-        }
-        _ => in_group,
+        Some("AXGroup") if at.top => node.id().as_deref() == Some(ESSENTIALS),
+        _ => at.essential,
     };
-    let top = role.as_deref() == Some("AXTabGroup");
-    let outer = top && !was_in_group;
+    found.groups += usize::from(is_group);
+    let below = Place {
+        in_group: at.in_group || is_group,
+        top: is_group,
+        essential,
+    };
     let before = found.tabs.len();
     for child in children {
-        walk(child, depth + 1, in_group, top, found);
+        walk(child, depth + 1, below, found);
     }
     // Every tab is inside some outermost group, so one that adds tabs holds them all only
     // if none were found before it; a later one adding more splits them.
-    if outer && found.tabs.len() > before {
+    if is_group && !at.in_group && found.tabs.len() > before {
         found.group = (before == 0).then_some(node);
     }
 }
@@ -413,24 +435,61 @@ pub struct Tab {
     /// The browser's pid, for the icon.
     pub pid: i32,
     pub el: Cf,
-    /// Zen's id for the tab (`zenSyncId` in its session file), empty if unknown.
-    pub id: String,
     pub title: String,
     pub shown: bool,
 }
 
-/// The tabs found under one of `pid`'s windows, with their titles.
-pub fn list(pid: i32, found: Vec<Cf>) -> Vec<Tab> {
-    found
+/// The tabs to list of those `found` under one of `pid`'s windows, each with what Zen has on
+/// disk for it: like Zen's own Ctrl+Tab panel, last used first, and essentials only while
+/// they are open.
+pub fn list(pid: i32, found: Vec<Item<Cf>>, session: Option<&Session>) -> Vec<(Tab, Files)> {
+    let candidates = found.into_iter().map(|item| {
+        let id = item.node.id().unwrap_or_default();
+        Candidate {
+            shown: selected(&item.node),
+            files: session.map(|s| s.files(&id)).unwrap_or_default(),
+            tab: item.node,
+            essential: item.essential,
+        }
+    });
+    pick(candidates)
         .into_iter()
-        .map(|el| Tab {
-            pid,
-            id: el.id().unwrap_or_default(),
-            title: title(&el),
-            shown: selected(&el),
-            el,
+        .map(|c| {
+            let tab = Tab {
+                pid,
+                title: title(&c.tab),
+                el: c.tab,
+                shown: c.shown,
+            };
+            (tab, c.files)
         })
         .collect()
+}
+
+/// A tab that may be listed.
+struct Candidate<T> {
+    tab: T,
+    shown: bool,
+    essential: bool,
+    files: Files,
+}
+
+/// Leaves out the essentials that are not open and puts the rest in order of last use. The
+/// shown tab always stays and comes first, then any the session file does not have yet (just
+/// opened), in the browser's order.
+fn pick<T>(tabs: impl Iterator<Item = Candidate<T>>) -> Vec<Candidate<T>> {
+    let mut out: Vec<Candidate<T>> = tabs
+        .filter(|c| c.shown || c.files.loaded || !c.essential)
+        .collect();
+    let used = |c: &Candidate<T>| {
+        if c.shown {
+            f64::INFINITY
+        } else {
+            c.files.used.unwrap_or(f64::MAX)
+        }
+    };
+    out.sort_by(|a, b| used(b).total_cmp(&used(a)));
+    out
 }
 
 /// Longest to wait for a pressed tab to report itself shown.
@@ -530,7 +589,7 @@ mod tests {
             )],
         );
         let found = find_tabs(tree);
-        let names: Vec<&str> = found.tabs.iter().map(|t| t.1[0].0).collect();
+        let names: Vec<&str> = found.tabs.iter().map(|t| t.node.1[0].0).collect();
         assert_eq!(names, ["1", "2", "3"]);
     }
 
@@ -573,6 +632,14 @@ mod tests {
         assert!(find_tabs(T("AXGroup", vec![tree])).tabs.is_empty());
     }
 
+    fn units(n: usize) -> Vec<Item<()>> {
+        let unit = Item {
+            node: (),
+            essential: false,
+        };
+        vec![unit; n]
+    }
+
     /// A walk that returns each `(tabs, nodes)` in turn, then the last one again.
     fn walks(results: Vec<(usize, usize)>) -> impl FnMut(Option<&()>) -> Found<()> {
         let mut i = 0;
@@ -580,7 +647,7 @@ mod tests {
             let (tabs, visited) = results[i.min(results.len() - 1)];
             i += 1;
             Found {
-                tabs: vec![(); tabs],
+                tabs: units(tabs),
                 visited,
                 groups: usize::from(tabs > 0),
                 group: (tabs > 0).then_some(()),
@@ -700,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_the_essentials_group_only() {
+    fn marks_the_tabs_of_the_essentials_group_only() {
         let tree = T(
             "AXTabGroup",
             vec![
@@ -712,9 +779,68 @@ mod tests {
             ],
         );
         let found = find_tabs(tree);
-        let names: Vec<&str> = found.tabs.iter().map(|t| t.1[0].0).collect();
+        let names: Vec<&str> = found.tabs.iter().map(|t| t.node.1[0].0).collect();
+        assert_eq!(names, ["e1", "e2", "1", "2"]);
         // A group named so deeper down is not Zen's essentials.
-        assert_eq!(names, ["1", "2"]);
+        let essential: Vec<bool> = found.tabs.iter().map(|t| t.essential).collect();
+        assert_eq!(essential, [true, true, false, false]);
+    }
+
+    /// A candidate named `tab`: shown, essential, loaded, last used at.
+    fn candidate(
+        tab: &'static str,
+        (shown, essential, loaded): (bool, bool, bool),
+        used: Option<f64>,
+    ) -> Candidate<&'static str> {
+        let files = Files {
+            loaded,
+            used,
+            ..Files::default()
+        };
+        Candidate {
+            tab,
+            shown,
+            essential,
+            files,
+        }
+    }
+
+    fn picked(tabs: Vec<Candidate<&'static str>>) -> Vec<&'static str> {
+        pick(tabs.into_iter()).into_iter().map(|c| c.tab).collect()
+    }
+
+    #[test]
+    fn open_essentials_are_listed_and_unloaded_ones_are_not() {
+        let tabs = vec![
+            candidate("loaded", (false, true, true), Some(2.0)),
+            // Used since, then unloaded: last use alone would list it.
+            candidate("unloaded", (false, true, false), Some(3.0)),
+            candidate("not in the file", (false, true, false), None),
+            candidate("regular", (true, false, true), Some(4.0)),
+            candidate("unloaded pin", (false, false, false), Some(1.0)),
+        ];
+        assert_eq!(picked(tabs), ["regular", "loaded", "unloaded pin"]);
+        // The shown tab is open, whatever the file says.
+        let tabs = vec![candidate("shown", (true, true, false), None)];
+        assert_eq!(picked(tabs), ["shown"]);
+    }
+
+    #[test]
+    fn tabs_are_in_order_of_last_use() {
+        let tabs = vec![
+            candidate("old", (false, false, true), Some(1.0)),
+            candidate("just opened", (false, false, false), None),
+            candidate("recent", (false, false, true), Some(9.0)),
+            // The file is some seconds behind.
+            candidate("shown", (true, false, true), Some(5.0)),
+        ];
+        assert_eq!(picked(tabs), ["shown", "just opened", "recent", "old"]);
+    }
+
+    #[test]
+    fn tabs_keep_the_browsers_order_without_a_session_file() {
+        let tabs = ["a", "b", "c"].map(|t| candidate(t, (false, false, false), None));
+        assert_eq!(picked(tabs.into()), ["a", "b", "c"]);
     }
 
     #[test]
@@ -723,7 +849,7 @@ mod tests {
         let walk = |g: Option<&()>| {
             from.push(g.is_some());
             Found {
-                tabs: vec![(); 3],
+                tabs: units(3),
                 visited: 50,
                 groups: 1,
                 group: Some(()),
@@ -742,7 +868,7 @@ mod tests {
             // The group's check finds nothing, as from a stale or empty group.
             let tabs = if g.is_some() { 0 } else { 9 };
             Found {
-                tabs: vec![(); tabs],
+                tabs: units(tabs),
                 visited: 50,
                 groups: 1,
                 group: Some(()),
