@@ -4,10 +4,10 @@
 
 use crate::ffi::*;
 use crate::keys::{Command, Input, Switch};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 /// Receives each command with the moment its key event reached the tap.
@@ -16,7 +16,12 @@ pub type Sink = fn(Command, Instant);
 static SINK: OnceLock<Sink> = OnceLock::new();
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
+/// The press whose opening had nothing in it, until the tap has taken note.
+static NOTHING: Mutex<Option<Instant>> = Mutex::new(None);
+
 thread_local! {
+    /// When the last opening's key was pressed.
+    static OPENED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SWITCH: RefCell<Switch> = RefCell::new(Switch::default());
 }
 
@@ -44,8 +49,23 @@ fn input_of(ty: u32, event: CGEventRef) -> Option<Input> {
     }
 }
 
+/// Tells the tap that the opening pressed `at` had nothing in it, so that it stops taking
+/// keys for it. A later opening is not touched.
+pub fn nothing_there(at: Instant) {
+    *NOTHING.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+}
+
 fn feed(input: Input, at: Instant) -> bool {
-    let v = SWITCH.with_borrow_mut(|s| s.feed(input));
+    let nothing = NOTHING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let v = SWITCH.with_borrow_mut(|s| {
+        if nothing.is_some() && nothing == OPENED.get() {
+            s.nothing_there();
+        }
+        s.feed(input)
+    });
+    if matches!(v.command, Some(Command::Open { .. })) {
+        OPENED.set(Some(at));
+    }
     if let (Some(c), Some(sink)) = (v.command, SINK.get()) {
         sink(c, at);
     }

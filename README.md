@@ -130,7 +130,8 @@ every workspace, and other pinned tabs are listed only while their page is loade
   folder (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and
   the file has changed. Of your open tabs it keeps the icon, address, time of last use and whether
   they are pinned and loaded, in memory only. The file is some seconds behind: a tab opened just now may show Zen's own icon, and
-  a pinned tab opened just now and left again may be missing. One that Zen unloaded to save memory
+  a pinned tab opened just now and left again may be missing. A tab just opened in the background
+  comes before the one used last, so a quick tap may go there first. One that Zen unloaded to save memory
   may still be listed.
 - **W** does nothing on an essential.
 

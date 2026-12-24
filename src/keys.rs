@@ -103,6 +103,12 @@ impl Switch {
         self.open
     }
 
+    /// The opening turned out to have nothing in it: closes, so that the next keys work as if
+    /// it had not been, Cmd still down. Its own key stays swallowed until it comes up.
+    pub fn nothing_there(&mut self) {
+        self.open = false;
+    }
+
     pub fn feed(&mut self, input: Input) -> Verdict {
         match input {
             Input::Down {
@@ -129,7 +135,8 @@ impl Switch {
                 let advances = match key {
                     KEY_TAB => true,
                     KEY_GRAVE if self.open => self.same_app,
-                    KEY_GRAVE => !other,
+                    // Held down over nothing to switch to, it does not try again.
+                    KEY_GRAVE => !other && !(repeat && self.held.contains(&key)),
                     _ => false,
                 };
                 let command = if advances && cmd {
@@ -597,5 +604,26 @@ mod tests {
         // Once open, nothing reaches the app.
         s.feed(down(KEY_GRAVE, true, false));
         assert_eq!(s.feed(with_other), eat(Some(Command::Move(1))));
+    }
+
+    #[test]
+    fn an_empty_opening_gives_the_keys_back() {
+        let mut s = Switch::default();
+        s.feed(down(KEY_GRAVE, true, false));
+        s.nothing_there();
+        assert_eq!(s.feed(again(KEY_GRAVE)), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_GRAVE }), eat(None));
+        // Cmd is still down.
+        assert_eq!(s.feed(down(KEY_W, true, false)), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_W }), PASS);
+        assert_eq!(
+            s.feed(down(KEY_TAB, true, false)),
+            eat(Some(Command::Open {
+                back: false,
+                same_app: false
+            }))
+        );
+        s.nothing_there();
+        assert_eq!(s.feed(flags(false)), PASS);
     }
 }

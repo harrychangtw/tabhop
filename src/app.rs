@@ -105,6 +105,9 @@ struct TabRead {
     loading: thumbs::Cancel,
 }
 
+/// Longest wait, from the press, for a tab list that opens in place of the windows. After it
+/// the windows are listed, or the switch of a quick tap is dropped.
+const DIRECT_WAIT: Duration = tabs::BUILD_WAIT.saturating_add(Duration::from_millis(100));
 const UNREAD_NOTE: &str = "Zen’s tabs could not be read";
 /// Longest wait, per Space swiped, for a swipe to land before the window is brought forward
 /// anyway; the Dock was measured to land one Space in 22 to 67 ms.
@@ -477,8 +480,8 @@ fn handle(c: Command, at: Instant) {
 
 impl State {
     /// Opens on every window, or with `same_app` on the front app's; for Zen that is the
-    /// tab list of its front window. The front app having nothing to switch to, it opens
-    /// empty and never shows.
+    /// tab list of its front window. When the front app has nothing to switch to, it closes
+    /// again at once.
     fn open(&mut self, back: bool, same_app: bool, at: Instant) {
         if self.open {
             // The last one was still waiting for its tabs.
@@ -497,6 +500,8 @@ impl State {
                 .is_some_and(|w| !w.minimized && self.model.is_zen(w.pid));
         if same_app && !zen && self.items.len() < 2 {
             self.items.clear();
+            tap::nothing_there(at);
+            return;
         }
         self.names = self.model.app_names();
         self.sel = if zen {
@@ -528,6 +533,9 @@ impl State {
         if zen {
             self.direct = Some(Direct::new(back));
             self.toggle_tabs(at);
+            after(DIRECT_WAIT, move || {
+                on_main(move |st| st.direct_overdue(g, at))
+            });
         }
         if let Some(backend) = backend {
             self.capture(backend, g);
@@ -743,7 +751,7 @@ impl State {
         if !spawned {
             self.reading = None;
             if let Some(d) = self.direct.take() {
-                self.windows_instead(d, Some(UNREAD_NOTE));
+                self.windows_instead(d, Some(UNREAD_NOTE), at);
             }
         }
     }
@@ -760,12 +768,17 @@ impl State {
         let rows = out.tabs.len();
         let direct = self.direct.take();
         let shown: Vec<bool> = out.tabs.iter().map(|t| t.shown).collect();
-        let picked = direct.and_then(|d| d.tab(&shown));
-        if let Some(d) = direct.filter(|_| picked.is_none()) {
+        if direct.is_some() {
+            // Early rows move in the columns the list will have.
+            self.panel.fit(rows);
+        }
+        let cols = self.panel.columns();
+        let picked = direct.as_ref().and_then(|d| d.tab(&shown, cols));
+        if let Some(d) = direct.clone().filter(|_| picked.is_none()) {
             let unread = out.tabs.is_empty() && !out.built;
             out.loading.cancel();
             off_main(move || drop(out));
-            self.windows_instead(d, unread.then_some(UNREAD_NOTE));
+            self.windows_instead(d, unread.then_some(UNREAD_NOTE), pressed);
             return;
         }
         if out.tabs.is_empty() {
@@ -801,11 +814,7 @@ impl State {
             });
         }
         match direct {
-            Some(d) => {
-                // For Up and Down before the panel shows.
-                self.panel.fit(rows);
-                self.resume(d);
-            }
+            Some(d) => self.resume(d),
             None => self.draw(),
         }
         if let Some(tr) = &self.trace {
@@ -823,19 +832,42 @@ impl State {
 
     /// Lists Zen's windows after all, when its front window has no other tab to list. With
     /// one window there is nothing to switch to, and nothing shows.
-    fn windows_instead(&mut self, d: Direct, note: Option<&'static str>) {
+    fn windows_instead(&mut self, d: Direct, note: Option<&'static str>, at: Instant) {
         if self.items.len() < 2 {
-            self.items.clear();
+            self.close();
+            tap::nothing_there(at);
+            return;
         }
-        self.sel = d.window(self.items.len());
+        self.panel.fit(self.items.len());
+        self.sel = d.window(self.items.len(), self.panel.columns());
         self.note = note;
         self.resume(d);
     }
 
-    /// Does what came due while the list was read: the switch, or showing the panel.
+    /// Gives up on a tab list that is still being read `DIRECT_WAIT` after the press.
+    fn direct_overdue(&mut self, g: u64, at: Instant) {
+        if g != self.generation {
+            return;
+        }
+        let Some(d) = self.direct.take() else { return };
+        self.reading = None;
+        if d.commit {
+            self.close();
+        } else {
+            self.windows_instead(d, Some(UNREAD_NOTE), at);
+        }
+    }
+
+    /// Does what came due while the list was read: the switch, or showing the panel. The
+    /// switch is dropped if the user went to another app meanwhile.
     fn resume(&mut self, d: Direct) {
         if d.commit {
-            self.commit();
+            let from = self.items.first().map(|w| w.pid);
+            if self.model.front() == from {
+                self.commit();
+            } else {
+                self.close();
+            }
         } else if d.due {
             self.show(self.generation);
         }

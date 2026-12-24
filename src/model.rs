@@ -110,6 +110,11 @@ impl Model {
         mru::of_app(self.switch_list(), front, |w| w.pid)
     }
 
+    /// The app in front.
+    pub fn front(&self) -> Option<i32> {
+        self.front
+    }
+
     /// Whether app `pid` is a Zen browser.
     pub fn is_zen(&self, pid: i32) -> bool {
         self.apps.get(&pid).is_some_and(|a| a.app.zen)
