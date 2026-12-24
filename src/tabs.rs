@@ -6,7 +6,6 @@
 use crate::ax;
 use crate::ffi::{Cf, array_items, bool_of, cfarray, cfstr, string_of};
 use crate::zen::{Session, State};
-use objc2_app_kit::NSRunningApplication;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -159,13 +158,6 @@ fn switch_off(app: &Cf) {
 /// The app's `AXEnhancedUserInterface`, `None` if it could not be read.
 fn enhanced_ui(app: &Cf) -> Option<bool> {
     ax::attr(app, ENHANCED_UI).and_then(|v| bool_of(v.0))
-}
-
-/// Whether the app is a Zen browser, the one browser whose tabs Tabhop reads.
-pub fn is_zen(pid: i32) -> bool {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-        .and_then(|a| a.bundleIdentifier())
-        .is_some_and(|id| id.to_string().starts_with("app.zen-browser."))
 }
 
 /// A read of a window's tabs.

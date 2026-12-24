@@ -21,6 +21,8 @@ pub struct App {
     pub pid: i32,
     pub name: String,
     pub hidden: bool,
+    /// A Zen browser, the one browser whose tabs Tabhop reads.
+    pub zen: bool,
 }
 
 /// One switchable window.
@@ -43,6 +45,9 @@ impl App {
                 .map(|n| n.to_string())
                 .unwrap_or_default(),
             hidden: app.isHidden(),
+            zen: app
+                .bundleIdentifier()
+                .is_some_and(|id| id.to_string().starts_with("app.zen-browser.")),
         }
     }
 }

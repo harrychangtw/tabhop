@@ -24,6 +24,8 @@ struct AppState {
 #[derive(Default)]
 pub struct Model {
     apps: HashMap<i32, AppState>,
+    /// The app in front, as last announced: asking macOS at the press would delay it.
+    front: Option<i32>,
     wins: HashMap<u32, Window>,
     /// Windows whose title, minimising and closing are observed.
     watched: HashSet<u32>,
@@ -42,6 +44,7 @@ impl Model {
         let (wins, cg) = windows::all_windows(&apps);
         let mut m = Model {
             mru: Mru::from_order(cg.iter().map(|w| w.wid)),
+            front: frontmost_pid(),
             ..Model::default()
         };
         for app in apps {
@@ -101,10 +104,15 @@ impl Model {
 
     /// The windows of the app in front, in switcher order; none if Tabhop does not list it.
     pub fn front_app_list(&mut self) -> Vec<Window> {
-        let Some(front) = frontmost_pid() else {
+        let Some(front) = self.front else {
             return Vec::new();
         };
         mru::of_app(self.switch_list(), front, |w| w.pid)
+    }
+
+    /// Whether app `pid` is a Zen browser.
+    pub fn is_zen(&self, pid: i32) -> bool {
+        self.apps.get(&pid).is_some_and(|a| a.app.zen)
     }
 
     /// App names by pid, for rows whose window has no title.
@@ -201,9 +209,11 @@ impl Model {
         }
     }
 
-    /// What an activation of `pid` tells the model besides focus: an app that turned into a
-    /// regular one after launch is tracked, and a known one gets its observer retried.
+    /// What an activation of `pid` tells the model besides focus: it is in front, an
+    /// app that turned into a regular one after launch is tracked, and a known one gets its
+    /// observer retried.
     pub fn app_seen(&mut self, pid: i32) {
+        self.front = Some(pid);
         if !self.apps.contains_key(&pid) {
             if let Some(app) = windows::app_by_pid(pid)
                 && self.track(app)

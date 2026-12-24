@@ -494,7 +494,7 @@ impl State {
             && self
                 .items
                 .first()
-                .is_some_and(|w| !w.minimized && tabs::is_zen(w.pid));
+                .is_some_and(|w| !w.minimized && self.model.is_zen(w.pid));
         if same_app && !zen && self.items.len() < 2 {
             self.items.clear();
         }
@@ -691,7 +691,7 @@ impl State {
     fn selected_zen(&self) -> Option<&Window> {
         self.items
             .get(self.sel)
-            .filter(|w| !self.minimized_now.contains(&w.wid) && tabs::is_zen(w.pid))
+            .filter(|w| !self.minimized_now.contains(&w.wid) && self.model.is_zen(w.pid))
     }
 
     /// Backtick: reads a Zen window's tabs off the main thread, or goes back from a tab list
