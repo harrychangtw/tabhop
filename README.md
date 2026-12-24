@@ -78,12 +78,12 @@ Tabhop makes no network connections.
 | Cmd+Tab | Open the panel, then move to the next window |
 | Cmd+Shift+Tab | Move to the previous window |
 | Left, Right | Move by one |
-| Up, Down | Move by a row of tiles, or by one in the list |
+| Up, Down | Move by a row of tiles, or by one in a plain list |
 | ` (backtick) on a Zen window | List its tabs; ` or Left goes back to the windows |
 | Release Cmd, or Return | Switch to the selected window |
 | Esc | Close without switching |
 | M | Minimise the selected window |
-| W | Close the selected window, or the selected tab in a Zen tab list |
+| W | Close the selected window, or the selected tab among Zen's tabs |
 | Q | Quit the selected window's app |
 | Shift+3, 4 or 5 | Take a screenshot as usual; Cmd+Shift+3 keeps the panel in it |
 
@@ -93,16 +93,32 @@ of Cmd. A window that asks to save before closing stays open.
 
 ### Zen tabs
 
-Press ` (backtick, the key above Tab) on a [Zen Browser](https://zen-browser.app) window to list its tabs, then release Cmd
-or press Return to go to one. Titles appear first and favicons a moment later. Zen's essentials,
-the pinned icons above every workspace, are left out.
+Press ` (backtick, the key above Tab) on a [Zen Browser](https://zen-browser.app) window to list
+its tabs, then release Cmd or press Return to go to one. Tabs are tiles like windows, or a plain
+list without Screen Recording. Titles appear first, favicons and images a moment later.
 
+As in Zen's own Ctrl+Tab panel, the last used tab comes first, and essentials, the pinned icons
+above every workspace, are listed while their page is loaded.
+
+- **Images:** the tab on show has the picture of its window. For the others Tabhop reads the
+  images Zen has saved for its Ctrl+Tab panel, in `~/Library/Caches/zen/Profiles`. Tabhop never
+  makes Zen load or capture a page, and changes nothing there.
+- **Missing or old images** are normal. Zen saves an image when its panel shows a loaded tab, and
+  keeps it until the tab goes to another page. It saves none of private windows, `about:` pages
+  and pages that ask not to be stored, and clears old ones out. A tab without one shows its
+  favicon on a card.
+- **To get more images,** use Zen's panel: `browser.ctrlTab.sortByRecentlyUsed` in `about:config`
+  turns it on, and each use saves the tabs it shows. `browser.ctrlTab.maxPreviews`, optional, sets
+  how many that is; it is 7 unless changed.
 - **Compact mode:** Zen shows its tabs to other apps only while its sidebar is on screen. With the
   sidebar hidden, backtick does nothing and the window list stays.
-- **Favicons** come from the session file that Zen saves in its profile folder
-  (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and the
-  file has changed. That file holds your open tabs; Tabhop keeps only the icons, in memory. A
-  tab opened in the last few seconds may show Zen's own icon.
+- **Favicons, order and open essentials** come from the session file that Zen saves in its profile
+  folder (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and
+  the file has changed. Of your open tabs it keeps the icon, address and time of last use, in
+  memory only. The file is some seconds behind: a tab opened just now may show Zen's own icon, and
+  an essential opened just now may be missing until it is the tab on show. An essential that Zen
+  unloaded to save memory may still be listed.
+- **W** does nothing on an essential, which has no close button.
 
 ### Menu bar: start at login, hide and quit
 
@@ -120,8 +136,8 @@ Click the stack of rectangles in the menu bar.
 
 - Instant Space switching works with one display. With more, the normal slide is used.
 - M and Q are the keys in those places on a US keyboard, whatever your layout.
-- At most 24 windows show at once; the panel scrolls to the rest.
-- Tab lists work in Zen only, not in other browsers.
+- At most 24 windows or tabs show at once; the panel scrolls to the rest.
+- Tabs are listed in Zen only, not in other browsers.
 - Thumbnails and Space switching use private macOS calls, which a macOS update can break. If the
   capture call goes away, Tabhop uses ScreenCaptureKit, which cannot see windows on other Spaces.
 
@@ -140,7 +156,8 @@ search for windows.
 | `src/panel.rs`, `src/menu.rs` | The panel and the menu-bar item |
 | `src/thumbs.rs` | One capture per window, started when Tab is pressed, four at a time, dropped when the panel closes |
 | `src/swipe.rs`, `src/landing.rs` | Reaching another Space with a synthetic trackpad swipe that the Dock completes at once |
-| `src/tabs.rs`, `src/favicons.rs` | Zen's tabs and their icons |
+| `src/tabs.rs` | Zen's tabs, read through Accessibility, and which are listed in what order |
+| `src/zen.rs`, `src/images.rs` | What Zen keeps on disk about them (session file, page images), and decoding it off the main thread; page images are dropped when the panel closes |
 | `src/ffi.rs` | C declarations |
 
 Zen exposes its tabs only while a client sets `AXEnhancedUserInterface` on it. Tabhop sets it when

@@ -479,7 +479,7 @@ impl Thumb {
         let view = NSImageView::initWithFrame(mtm.alloc(), frame);
         view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         let card = plain_box(mtm, frame, CARD_RADIUS);
-        card.setFillColor(&NSColor::quaternaryLabelColor());
+        card.setFillColor(&NSColor::quinaryLabelColor());
         card.setHidden(true);
         let icon = NSImageView::initWithFrame(
             mtm.alloc(),
