@@ -110,9 +110,9 @@ impl Model {
         mru::of_app(self.switch_list(), front, |w| w.pid)
     }
 
-    /// The app in front.
-    pub fn front(&self) -> Option<i32> {
-        self.front
+    /// The app in front and the window focused last: a change means the user went elsewhere.
+    pub fn front(&self) -> (Option<i32>, Option<u32>) {
+        (self.front, self.mru.front())
     }
 
     /// Whether app `pid` is a Zen browser.
@@ -130,7 +130,8 @@ impl Model {
 
     /// Marks a window as just focused (by Tabhop, before the app's own event arrives).
     pub fn touch(&mut self, wid: u32) {
-        if self.wins.contains_key(&wid) {
+        if let Some(w) = self.wins.get(&wid) {
+            self.front = Some(w.pid);
             self.mru.touch(wid);
         }
     }
@@ -175,6 +176,7 @@ impl Model {
                 }
             }
             Event::Activated(pid) => {
+                self.front = Some(pid);
                 self.app_seen(pid);
                 self.focus_changed(pid);
             }
@@ -185,6 +187,7 @@ impl Model {
             }
             Event::SpaceChanged => {
                 if let Some(pid) = frontmost_pid() {
+                    self.front = Some(pid);
                     self.focus_changed(pid);
                 }
             }
@@ -214,11 +217,9 @@ impl Model {
         }
     }
 
-    /// What an activation of `pid` tells the model besides focus: it is in front, an
-    /// app that turned into a regular one after launch is tracked, and a known one gets its
-    /// observer retried.
+    /// What an activation of `pid` tells the model besides focus: an app that turned into a
+    /// regular one after launch is tracked, and a known one gets its observer retried.
     pub fn app_seen(&mut self, pid: i32) {
-        self.front = Some(pid);
         if !self.apps.contains_key(&pid) {
             if let Some(app) = windows::app_by_pid(pid)
                 && self.track(app)

@@ -51,7 +51,7 @@ impl Mru {
         &self.order
     }
 
-    #[cfg(test)]
+    /// The window focused last.
     pub fn front(&self) -> Option<u32> {
         self.order.first().copied()
     }

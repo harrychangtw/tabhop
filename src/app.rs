@@ -62,6 +62,8 @@ struct State {
     reading: Option<(u64, Instant)>,
     /// Set while a tab list that opens in place of the windows is being read.
     direct: Option<Direct>,
+    /// What was in front when it opened, as `Model::front` gives it.
+    direct_from: (Option<i32>, Option<u32>),
     /// Counts tab reads, so a late result for a dropped one is ignored.
     reads: u64,
     /// A line under the window list, such as why a window's tabs cannot be shown.
@@ -107,7 +109,7 @@ struct TabRead {
 
 /// Longest wait, from the press, for a tab list that opens in place of the windows. After it
 /// the windows are listed, or the switch of a quick tap is dropped.
-const DIRECT_WAIT: Duration = tabs::BUILD_WAIT.saturating_add(Duration::from_millis(100));
+const DIRECT_WAIT: Duration = tabs::BUILD_WAIT.saturating_mul(2);
 const UNREAD_NOTE: &str = "Zen’s tabs could not be read";
 /// Longest wait, per Space swiped, for a swipe to land before the window is brought forward
 /// anyway; the Dock was measured to land one Space in 22 to 67 ms.
@@ -379,6 +381,7 @@ fn start(mtm: MainThreadMarker, trace: bool) {
         tabs: None,
         reading: None,
         direct: None,
+        direct_from: (None, None),
         reads: 0,
         note: None,
         landing: Landing::default(),
@@ -532,6 +535,7 @@ impl State {
         let g = self.generation;
         if zen {
             self.direct = Some(Direct::new(back));
+            self.direct_from = self.model.front();
             self.toggle_tabs(at);
             after(DIRECT_WAIT, move || {
                 on_main(move |st| st.direct_overdue(g, at))
@@ -859,11 +863,11 @@ impl State {
     }
 
     /// Does what came due while the list was read: the switch, or showing the panel. The
-    /// switch is dropped if the user went to another app meanwhile.
+    /// switch is dropped if the user went to another window or typed meanwhile: it would
+    /// take them from what they are doing.
     fn resume(&mut self, d: Direct) {
         if d.commit {
-            let from = self.items.first().map(|w| w.pid);
-            if self.model.front() == from {
+            if self.model.front() == self.direct_from && !tap::typed() {
                 self.commit();
             } else {
                 self.close();

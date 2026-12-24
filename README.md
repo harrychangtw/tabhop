@@ -93,7 +93,8 @@ Tabhop makes no network connections.
 
 Cmd+backtick replaces macOS's own shortcut for the next window of an app while Tabhop runs; no
 system setting is changed. A quick tap goes to the app's previous window, or in Zen to the tab used before
-this one. With nothing to switch to, it does nothing. With Ctrl or Option also held, the keys go to
+this one; if you type or click elsewhere before Zen has answered, it stays where you are. Minimised
+windows count too, after the others. With nothing to switch to, it does nothing. With Ctrl or Option also held, the keys go to
 the app as usual.
 
 The panel opens on the screen under the pointer. Minimised windows and the windows of hidden apps

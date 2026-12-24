@@ -6,7 +6,7 @@ use crate::ffi::*;
 use crate::keys::{Command, Input, Switch};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -18,6 +18,9 @@ static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// The press whose opening had nothing in it, until the tap has taken note.
 static NOTHING: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A key was pressed in an app since the switcher last opened.
+static TYPED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// When the last opening's key was pressed.
@@ -55,6 +58,12 @@ pub fn nothing_there(at: Instant) {
     *NOTHING.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
 }
 
+/// Whether a key reached an app since the switcher last opened, so a switch still to come
+/// would land in the middle of typing.
+pub fn typed() -> bool {
+    TYPED.load(Ordering::SeqCst)
+}
+
 fn feed(input: Input, at: Instant) -> bool {
     let nothing = NOTHING.lock().unwrap_or_else(|e| e.into_inner()).take();
     let v = SWITCH.with_borrow_mut(|s| {
@@ -65,6 +74,9 @@ fn feed(input: Input, at: Instant) -> bool {
     });
     if matches!(v.command, Some(Command::Open { .. })) {
         OPENED.set(Some(at));
+        TYPED.store(false, Ordering::SeqCst);
+    } else if !v.swallow && matches!(input, Input::Down { .. }) {
+        TYPED.store(true, Ordering::SeqCst);
     }
     if let (Some(c), Some(sink)) = (v.command, SINK.get()) {
         sink(c, at);
