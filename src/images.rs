@@ -2,7 +2,7 @@
 //! decoding is what would hold up the panel.
 
 use crate::ffi::*;
-use crate::thumbs::scale_to;
+use crate::thumbs::{draw_on, scale_to};
 use objc2::AnyThread;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSImage;
@@ -16,10 +16,13 @@ fn shrink(w: f64, h: f64, room: (f64, f64)) -> (usize, usize) {
     (side(w), side(h))
 }
 
-/// `image` as decoded pixels, scaled down to fit in `room` pixels.
-fn decoded(image: &Cf, room: (f64, f64)) -> Option<Cf> {
-    let (w, h) = unsafe { (CGImageGetWidth(image.0), CGImageGetHeight(image.0)) };
-    scale_to(image, shrink(w as f64, h as f64, room))
+fn size(image: &Cf) -> (f64, f64) {
+    unsafe {
+        (
+            CGImageGetWidth(image.0) as f64,
+            CGImageGetHeight(image.0) as f64,
+        )
+    }
 }
 
 /// The last chunk of every whole PNG, `IEND`, which is always the same.
@@ -44,26 +47,43 @@ pub fn png(path: &Path, room: (f64, f64)) -> Option<Cf> {
             0,
             std::ptr::null(),
         ))?;
-        decoded(&image, room)
+        let (w, h) = size(&image);
+        scale_to(&image, shrink(w, h, room))
     }
 }
 
-/// A favicon (PNG, ICO, SVG), scaled down to fit in a square of `side` pixels. `None` if
-/// AppKit cannot read it. An SVG is drawn at that size.
+/// How much of an app icon's square its picture fills; the rest is a clear margin.
+const ICON_FILL: f64 = 824.0 / 1024.0;
+
+/// A favicon (PNG, ICO, SVG) on a clear square of at most `side` pixels, with the margin app
+/// icons have, so both look the same size. `None` if AppKit cannot read it. An SVG is drawn
+/// at that size; a small bitmap is not enlarged.
 pub fn icon(bytes: &[u8], side: f64) -> Option<Cf> {
     autoreleasepool(|_| {
         let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))?;
-        let size = image.size();
-        if !image.isValid() || size.width <= 0.0 || size.height <= 0.0 {
+        let points = image.size();
+        if !image.isValid() || points.width <= 0.0 || points.height <= 0.0 {
             return None;
         }
-        let by = side / size.width.max(size.height);
+        let room = side * ICON_FILL;
+        let by = room / points.width.max(points.height);
         let mut rect = NSRect::new(
             NSPoint::new(0.0, 0.0),
-            NSSize::new(size.width * by, size.height * by),
+            NSSize::new(points.width * by, points.height * by),
         );
         let cg = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
-        decoded(&Cf::retain((&raw const *cg).cast()), (side, side))
+        let cg = Cf::retain((&raw const *cg).cast());
+        let (w, h) = size(&cg);
+        let by = (room / w.max(h)).min(1.0);
+        let (w, h) = (w * by, h * by);
+        let canvas = (w.max(h) / ICON_FILL).round().max(1.0);
+        let at = CGRect {
+            x: (canvas - w) / 2.0,
+            y: (canvas - h) / 2.0,
+            w,
+            h,
+        };
+        draw_on((canvas as usize, canvas as usize), &cg, at)
     })
 }
 
@@ -97,12 +117,8 @@ mod tests {
         .to_vec()
     }
 
-    fn size(image: &Cf) -> (usize, usize) {
-        unsafe { (CGImageGetWidth(image.0), CGImageGetHeight(image.0)) }
-    }
-
     /// `png` on a temporary file holding `bytes`.
-    fn read(name: &str, bytes: &[u8]) -> Option<(usize, usize)> {
+    fn read(name: &str, bytes: &[u8]) -> Option<(f64, f64)> {
         let path = std::env::temp_dir().join(format!("tabhop-{}-{name}", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         let out = png(&path, (400.0, 250.0));
@@ -119,7 +135,7 @@ mod tests {
 
     #[test]
     fn a_page_image_is_decoded_at_tile_size() {
-        assert_eq!(read("whole.png", &noise(560, 380)), Some((368, 250)));
+        assert_eq!(read("whole.png", &noise(560, 380)), Some((368.0, 250.0)));
     }
 
     #[test]
@@ -135,17 +151,13 @@ mod tests {
     }
 
     #[test]
-    fn icons_fit_their_square() {
-        assert_eq!(
-            icon(&noise(256, 128), 96.0).as_ref().map(size),
-            Some((96, 48))
-        );
-        assert_eq!(
-            icon(&noise(16, 16), 96.0).as_ref().map(size),
-            Some((16, 16))
-        );
+    fn icons_are_squares_no_larger_than_asked() {
+        let side = |bytes: &[u8]| icon(bytes, 96.0).as_ref().map(size);
+        assert_eq!(side(&noise(256, 128)), Some((96.0, 96.0)));
+        // 16 pixels are kept as they are, with the margin around them.
+        assert_eq!(side(&noise(16, 16)), Some((20.0, 20.0)));
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#;
-        assert_eq!(icon(svg, 96.0).as_ref().map(size), Some((96, 96)));
-        assert!(icon(b"nope", 96.0).is_none());
+        assert_eq!(side(svg), Some((96.0, 96.0)));
+        assert_eq!(side(b"nope"), None);
     }
 }

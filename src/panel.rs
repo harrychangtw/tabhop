@@ -35,8 +35,8 @@ const THUMB_W: f64 = 200.0;
 const THUMB_H: f64 = 125.0;
 const TILE_ICON: f64 = 28.0;
 /// In place of a thumbnail there is none of: a card of the thumbnail box's size, and the
-/// icon on it.
-const CARD_ICON: f64 = 48.0;
+/// icon on it, which looks 40 points wide inside its margin.
+const CARD_ICON: f64 = 50.0;
 const CARD_RADIUS: f64 = 6.0;
 /// The room a thumbnail is drawn in, and the largest an icon is, in points.
 pub const THUMB: (f64, f64) = (THUMB_W, THUMB_H);

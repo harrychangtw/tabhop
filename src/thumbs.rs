@@ -159,6 +159,17 @@ fn sl_grab(wid: u32) -> Option<Cf> {
 
 /// `image` redrawn at `size` pixels, so a held thumbnail costs kilobytes, not megabytes.
 pub fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
+    let whole = CGRect {
+        x: 0.0,
+        y: 0.0,
+        w: size.0 as f64,
+        h: size.1 as f64,
+    };
+    draw_on(size, image, whole)
+}
+
+/// A clear canvas of `size` pixels with `image` drawn in `at`.
+pub fn draw_on(size: (usize, usize), image: &Cf, at: CGRect) -> Option<Cf> {
     unsafe {
         let cs = Cf::new(CGColorSpaceCreateDeviceRGB())?;
         let ctx = Cf::new(CGBitmapContextCreate(
@@ -171,13 +182,7 @@ pub fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
         ))?;
         CGContextSetInterpolationQuality(ctx.0, kCGInterpolationMedium);
-        let r = CGRect {
-            x: 0.0,
-            y: 0.0,
-            w: size.0 as f64,
-            h: size.1 as f64,
-        };
-        CGContextDrawImage(ctx.0, r, image.0);
+        CGContextDrawImage(ctx.0, at, image.0);
         Cf::new(CGBitmapContextCreateImage(ctx.0))
     }
 }
