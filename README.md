@@ -97,8 +97,8 @@ Press ` (backtick, the key above Tab) on a [Zen Browser](https://zen-browser.app
 its tabs, then release Cmd or press Return to go to one. Tabs are tiles like windows, or a plain
 list without Screen Recording. Titles appear first, favicons and images a moment later.
 
-As in Zen's own Ctrl+Tab panel, the last used tab comes first, and essentials, the pinned icons
-above every workspace, are listed while their page is loaded.
+As in Zen's own Ctrl+Tab panel, the last used tab comes first. Essentials, the pinned icons above
+every workspace, and other pinned tabs are listed only while their page is loaded.
 
 - **Images:** the tab on show has the picture of its window. For the others Tabhop reads the
   images Zen has saved for its Ctrl+Tab panel, in `~/Library/Caches/zen/Profiles`. Tabhop never
@@ -111,14 +111,14 @@ above every workspace, are listed while their page is loaded.
   turns it on, and each use saves the tabs it shows. `browser.ctrlTab.maxPreviews`, optional, sets
   how many that is; it is 7 unless changed.
 - **Compact mode:** Zen shows its tabs to other apps only while its sidebar is on screen. With the
-  sidebar hidden, backtick does nothing and the window list stays.
-- **Favicons, order and open essentials** come from the session file that Zen saves in its profile
+  sidebar hidden, or no tab open, backtick does nothing and the window list stays.
+- **Favicons, order and which pinned tabs are open** come from the session file that Zen saves in its profile
   folder (`sessionstore-backups/recovery.jsonlz4`). Tabhop reads it only when a tab list opens and
-  the file has changed. Of your open tabs it keeps the icon, address and time of last use, in
-  memory only. The file is some seconds behind: a tab opened just now may show Zen's own icon, and
-  an essential opened just now may be missing until it is the tab on show. An essential that Zen
-  unloaded to save memory may still be listed.
-- **W** does nothing on an essential, which has no close button.
+  the file has changed. Of your open tabs it keeps the icon, address, time of last use and whether
+  they are pinned and loaded, in memory only. The file is some seconds behind: a tab opened just now may show Zen's own icon, and
+  a pinned tab opened just now and left again may be missing. One that Zen unloaded to save memory
+  may still be listed.
+- **W** does nothing on an essential.
 
 ### Menu bar: start at login, hide and quit
 

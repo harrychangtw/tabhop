@@ -257,7 +257,7 @@ fn list_tabs(wid: u32, titles: bool) {
     let found = read.found;
     let all = found.tabs.len();
     let listed = tabs::list(w.pid, found.tabs, session.as_deref());
-    for (i, (tab, files)) in listed.iter().enumerate() {
+    for (i, tab) in listed.iter().enumerate() {
         println!(
             "{:>3} {}{}{}",
             i + 1,
@@ -267,11 +267,7 @@ fn list_tabs(wid: u32, titles: bool) {
             } else {
                 format!("<{} chars>", tab.title.chars().count())
             },
-            if files.thumb.is_some() {
-                " [image]"
-            } else {
-                ""
-            }
+            if tab.essential { " [essential]" } else { "" }
         );
     }
     println!(
@@ -288,12 +284,14 @@ fn list_tabs(wid: u32, titles: bool) {
         (parsed - walked).as_secs_f64() * 1e3,
         t.elapsed().as_secs_f64() * 1e3
     );
-    let has = |f: fn(&zen::Files) -> bool| listed.iter().filter(|(_, files)| f(files)).count();
-    println!(
-        "{} with a favicon, {} with an image",
-        has(|f| f.icon.is_some()),
-        has(|f| f.thumb.is_some())
-    );
+    if let Some(session) = session {
+        let count = |has: &dyn Fn(&str) -> bool| listed.iter().filter(|t| has(&t.id)).count();
+        println!(
+            "{} with a favicon, {} with an image",
+            count(&|id| session.icon(id).is_some()),
+            count(&|id| session.thumb(id).is_some())
+        );
+    }
     if all == 0 && read.built {
         println!("the tree is built but shows no tabs: the sidebar is hidden (compact mode)");
     }
@@ -319,7 +317,7 @@ fn switch_tab(wid: u32, n: usize) {
         let (_tree, read) = tabs::open(w.pid, &w.el);
         let session = zen::session();
         match tabs::nth(tabs::list(w.pid, read.found.tabs, session.as_deref()), n) {
-            Some((tab, _)) if tabs::press(&tab.el) => Ok(()),
+            Some(tab) if tabs::press(&tab.el) => Ok(()),
             Some(_) => Err(format!("the browser did not show tab {n}")),
             None => Err(format!("window {wid} has no tab {n}")),
         }

@@ -29,6 +29,7 @@ struct Saved {
     /// read from a live page, and a tab restored but not yet opened has none. Wrong for a
     /// tab loaded and later discarded to save memory, which keeps it.
     loaded: bool,
+    pinned: bool,
     /// When it was last shown, in ms since 1970.
     used: Option<f64>,
 }
@@ -44,15 +45,12 @@ pub struct Session {
 
 static LAST: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 
-/// What Zen has on disk for one tab; nothing for a tab its session file does not have.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Files {
-    /// Its favicon's encoded bytes.
-    pub icon: Option<Vec<u8>>,
-    /// The image of its page, if Zen saved one.
-    pub thumb: Option<PathBuf>,
+/// How a tab stands: what decides whether it is listed, and where.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct State {
     /// Its page is loaded.
     pub loaded: bool,
+    pub pinned: bool,
     /// When it was last shown, in ms since 1970.
     pub used: Option<f64>,
 }
@@ -81,21 +79,28 @@ pub fn session() -> Option<Arc<Session>> {
 }
 
 impl Session {
-    /// What Zen has on disk for the tab with this `zenSyncId`.
-    pub fn files(&self, id: &str) -> Files {
-        let Some(tab) = self.tabs.get(id) else {
-            return Files::default();
-        };
-        Files {
-            icon: tab.icon.as_deref().and_then(data_uri),
-            thumb: tab
-                .url
-                .as_ref()
-                .map(|url| self.thumbs.join(thumbnail_name(url)))
-                .filter(|p| p.is_file()),
-            loaded: tab.loaded,
-            used: tab.used,
-        }
+    /// How the tab with this `zenSyncId` stands, as far as the file knows it.
+    pub fn state(&self, id: &str) -> State {
+        self.tabs
+            .get(id)
+            .map(|t| State {
+                loaded: t.loaded,
+                pinned: t.pinned,
+                used: t.used,
+            })
+            .unwrap_or_default()
+    }
+
+    /// The encoded bytes of a tab's favicon.
+    pub fn icon(&self, id: &str) -> Option<Vec<u8>> {
+        data_uri(self.tabs.get(id)?.icon.as_ref()?)
+    }
+
+    /// The image of the page a tab shows, if Zen saved one.
+    pub fn thumb(&self, id: &str) -> Option<PathBuf> {
+        let url = self.tabs.get(id)?.url.as_ref()?;
+        let path = self.thumbs.join(thumbnail_name(url));
+        path.is_file().then_some(path)
     }
 }
 
@@ -131,30 +136,85 @@ fn thumbnail_name(url: &str) -> String {
     hex + ".png"
 }
 
-/// Every open tab with a `zenSyncId`, by it, from session JSON.
+/// Every open tab with a `zenSyncId`, by it, from session JSON. Zen can show one tab in
+/// several windows, each with a copy under the same id: the loaded one counts, or else the
+/// one used last.
 fn tabs_by_id(json: &[u8]) -> HashMap<String, Saved> {
-    let mut out = HashMap::new();
-    let data = NSData::with_bytes(json);
-    let Ok(root) =
+    let mut out: HashMap<String, Saved> = HashMap::new();
+    // Closed windows and tabs and the cookies are most of the file, and not wanted.
+    let Some(windows) = member(json, "windows") else {
+        return out;
+    };
+    let data = NSData::with_bytes(windows);
+    let Ok(windows) =
         NSJSONSerialization::JSONObjectWithData_options_error(&data, NSJSONReadingOptions::empty())
     else {
         return out;
     };
-    for window in list(get(&root, "windows").as_deref()) {
+    for window in list(Some(&windows)) {
         for tab in list(get(&window, "tabs").as_deref()) {
-            if let Some(id) = text(get(&tab, "zenSyncId")) {
-                let saved = Saved {
-                    icon: text(get(&tab, "image")),
-                    url: current_url(&tab),
-                    loaded: get(&tab, "requestedIndex").is_some(),
-                    used: get(&tab, "lastAccessed")
-                        .and_then(|n| Some(n.downcast_ref::<NSNumber>()?.doubleValue())),
-                };
+            let Some(id) = text(get(&tab, "zenSyncId")) else {
+                continue;
+            };
+            let number = |key| Some(get(&tab, key)?.downcast_ref::<NSNumber>()?.doubleValue());
+            let saved = Saved {
+                icon: text(get(&tab, "image")),
+                url: current_url(&tab),
+                loaded: get(&tab, "requestedIndex").is_some(),
+                pinned: number("pinned") == Some(1.0),
+                used: number("lastAccessed"),
+            };
+            let rank = |s: &Saved| (s.loaded, s.used);
+            if out.get(&id).is_none_or(|old| rank(&saved) > rank(old)) {
                 out.insert(id, saved);
             }
         }
     }
     out
+}
+
+/// The JSON text of member `key` of the object `json`, which is not parsed beyond finding
+/// it. `None` if it is not there or cut short.
+fn member<'a>(json: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    // Where the current member's name or value started, and whether its name is `key`.
+    let (mut start, mut wanted) = (0, false);
+    for (i, &b) in json.iter().enumerate() {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth == 1 {
+                    start = i + 1;
+                }
+            }
+            b':' if depth == 1 => {
+                let name = json[start..i].trim_ascii();
+                wanted = name.strip_prefix(b"\"").and_then(|n| n.strip_suffix(b"\""))
+                    == Some(key.as_bytes());
+                start = i + 1;
+            }
+            b',' | b'}' | b']' if depth == 1 => {
+                if wanted {
+                    return Some(json[start..i].trim_ascii());
+                }
+                start = i + 1;
+                depth -= usize::from(b != b',');
+            }
+            b'}' | b']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The URL of the page a tab shows: of its history `entries`, the one at its 1-based
@@ -227,9 +287,13 @@ fn lz4_block(src: &[u8], size: usize) -> Option<Vec<u8>> {
         if out.len() + len > size {
             return None;
         }
-        // The match may overlap what it writes, so copy byte by byte.
-        for k in 0..len {
-            out.push(out[start + k]);
+        if len <= off {
+            out.extend_from_within(start..start + len);
+        } else {
+            // The match overlaps what it writes, so copy byte by byte.
+            for k in 0..len {
+                out.push(out[start + k]);
+            }
         }
     }
     (out.len() == size).then_some(out)
@@ -325,7 +389,7 @@ mod tests {
     fn tabs_by_id_reads_every_open_window() {
         let json = br#"{"windows":[
             {"tabs":[{"zenSyncId":"a","image":"data:x;base64,aGk="},{"zenSyncId":"b"}]},
-            {"tabs":[{"image":"data:y;base64,aGk="},{"zenSyncId":"c","requestedIndex":1,"lastAccessed":1798088517045,"index":1,"entries":[{"url":"https://c.example/"}]}]}
+            {"tabs":[{"image":"data:y;base64,aGk="},{"zenSyncId":"c","pinned":true,"requestedIndex":1,"lastAccessed":1798088517045,"index":1,"entries":[{"url":"https://c.example/"}]}]}
         ],"_closedWindows":[{"tabs":[{"zenSyncId":"d","image":"data:w;base64,aGk="}]}]}"#;
         let tabs = tabs_by_id(json);
         let mut ids: Vec<&str> = tabs.keys().map(String::as_str).collect();
@@ -335,8 +399,37 @@ mod tests {
         assert_eq!(tabs["b"], Saved::default());
         assert_eq!(tabs["c"].url.as_deref(), Some("https://c.example/"));
         assert!(tabs["c"].loaded && !tabs["a"].loaded);
+        assert!(tabs["c"].pinned && !tabs["a"].pinned);
         assert_eq!(tabs["c"].used, Some(1_798_088_517_045.0));
         assert!(tabs_by_id(b"not json").is_empty());
+    }
+
+    #[test]
+    fn of_a_tab_in_two_windows_the_loaded_copy_counts() {
+        let loaded = r#"{"zenSyncId":"a","requestedIndex":1,"lastAccessed":1,"image":"x"}"#;
+        let pending = r#"{"zenSyncId":"a","lastAccessed":2,"image":"y"}"#;
+        let later = r#"{"zenSyncId":"a","lastAccessed":3,"image":"z"}"#;
+        let icon = |first: &str, second: &str| {
+            let json = format!(r#"{{"windows":[{{"tabs":[{first}]}},{{"tabs":[{second}]}}]}}"#);
+            tabs_by_id(json.as_bytes()).remove("a").unwrap().icon
+        };
+        assert_eq!(icon(loaded, pending).as_deref(), Some("x"));
+        assert_eq!(icon(pending, loaded).as_deref(), Some("x"));
+        assert_eq!(icon(pending, later).as_deref(), Some("z"));
+        assert_eq!(icon(later, pending).as_deref(), Some("z"));
+    }
+
+    #[test]
+    fn member_finds_a_top_level_value() {
+        let json = br#"{"v":["a",1], "x":{"windows":"no"}, "s":"\"windows\":[", "windows" : [{"t":"]}\\"}] ,"z":1}"#;
+        assert_eq!(member(json, "windows"), Some(&br#"[{"t":"]}\\"}]"#[..]));
+        assert_eq!(member(json, "v"), Some(&br#"["a",1]"#[..]));
+        assert_eq!(member(json, "z"), Some(&b"1"[..]));
+        assert_eq!(member(json, "t"), None);
+        // Cut short, empty, and not an object.
+        assert_eq!(member(br#"{"windows":[{"#, "windows"), None);
+        assert_eq!(member(b"{}", "windows"), None);
+        assert_eq!(member(b"]", "windows"), None);
     }
 
     #[test]

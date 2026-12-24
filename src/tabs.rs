@@ -5,7 +5,7 @@
 
 use crate::ax;
 use crate::ffi::{Cf, array_items, bool_of, cfarray, cfstr, string_of};
-use crate::zen::{Files, Session};
+use crate::zen::{Session, State};
 use objc2_app_kit::NSRunningApplication;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -420,11 +420,6 @@ pub fn nth<N>(tabs: Vec<N>, n: usize) -> Option<N> {
     tabs.into_iter().nth(n.checked_sub(1)?)
 }
 
-/// A tab's title.
-pub fn title(tab: &Cf) -> String {
-    ax::attr_string(tab, "AXTitle").unwrap_or_default()
-}
-
 /// Whether a tab is the one shown.
 pub fn selected(tab: &Cf) -> bool {
     ax::attr_bool(tab, "AXValue") || ax::attr_bool(tab, "AXSelected")
@@ -435,61 +430,67 @@ pub struct Tab {
     /// The browser's pid, for the icon.
     pub pid: i32,
     pub el: Cf,
+    /// Zen's id for the tab (`zenSyncId` in its session file), empty if unknown.
+    pub id: String,
     pub title: String,
     pub shown: bool,
+    /// One of Zen's essentials.
+    pub essential: bool,
 }
 
-/// The tabs to list of those `found` under one of `pid`'s windows, each with what Zen has on
-/// disk for it: like Zen's own Ctrl+Tab panel, last used first, and essentials only while
-/// they are open.
-pub fn list(pid: i32, found: Vec<Item<Cf>>, session: Option<&Session>) -> Vec<(Tab, Files)> {
-    let candidates = found.into_iter().map(|item| {
-        let id = item.node.id().unwrap_or_default();
-        Candidate {
-            shown: selected(&item.node),
-            files: session.map(|s| s.files(&id)).unwrap_or_default(),
-            tab: item.node,
+impl Tab {
+    /// Reads a tab found under one of `pid`'s windows, in one round trip.
+    fn read(pid: i32, item: Item<Cf>) -> Tab {
+        static NAMES: OnceLock<Cf> = OnceLock::new();
+        let names = NAMES.get_or_init(|| {
+            let names = ["AXDOMIdentifier", "AXTitle", "AXValue", "AXSelected"].map(cfstr);
+            cfarray(&names.each_ref())
+        });
+        let values = ax::attrs(&item.node, names);
+        let values = values.as_ref().map_or(Vec::new(), |v| array_items(v.0));
+        let text = |i: usize| values.get(i).and_then(|&v| string_of(v));
+        let on = |i: usize| values.get(i).is_some_and(|&v| bool_of(v) == Some(true));
+        Tab {
+            pid,
+            id: text(0).unwrap_or_default(),
+            title: text(1).unwrap_or_default(),
+            shown: on(2) || on(3),
             essential: item.essential,
+            el: item.node,
         }
+    }
+}
+
+/// The tabs to list of those `found` under one of `pid`'s windows: like Zen's own Ctrl+Tab
+/// panel, last used first, and essentials and other pinned tabs only while they are open.
+pub fn list(pid: i32, found: Vec<Item<Cf>>, session: Option<&Session>) -> Vec<Tab> {
+    let tabs = found.into_iter().map(|item| {
+        let tab = Tab::read(pid, item);
+        let state = session.map(|s| s.state(&tab.id)).unwrap_or_default();
+        (tab, state)
     });
-    pick(candidates)
-        .into_iter()
-        .map(|c| {
-            let tab = Tab {
-                pid,
-                title: title(&c.tab),
-                el: c.tab,
-                shown: c.shown,
+    pick(tabs, |t| (t.shown, t.essential))
+}
+
+/// Leaves out the essentials and pinned tabs that are not open and puts the rest in order of
+/// last use. `is` says whether a tab is shown and whether it is an essential. The shown tab
+/// always stays and comes first, then any the session file does not have yet (just opened),
+/// in the browser's order.
+fn pick<T>(tabs: impl Iterator<Item = (T, State)>, is: impl Fn(&T) -> (bool, bool)) -> Vec<T> {
+    let mut out: Vec<(T, f64)> = tabs
+        .filter_map(|(tab, state)| {
+            let (shown, essential) = is(&tab);
+            let open = shown || state.loaded || !(essential || state.pinned);
+            let used = if shown {
+                f64::INFINITY
+            } else {
+                state.used.unwrap_or(f64::MAX)
             };
-            (tab, c.files)
+            open.then_some((tab, used))
         })
-        .collect()
-}
-
-/// A tab that may be listed.
-struct Candidate<T> {
-    tab: T,
-    shown: bool,
-    essential: bool,
-    files: Files,
-}
-
-/// Leaves out the essentials that are not open and puts the rest in order of last use. The
-/// shown tab always stays and comes first, then any the session file does not have yet (just
-/// opened), in the browser's order.
-fn pick<T>(tabs: impl Iterator<Item = Candidate<T>>) -> Vec<Candidate<T>> {
-    let mut out: Vec<Candidate<T>> = tabs
-        .filter(|c| c.shown || c.files.loaded || !c.essential)
         .collect();
-    let used = |c: &Candidate<T>| {
-        if c.shown {
-            f64::INFINITY
-        } else {
-            c.files.used.unwrap_or(f64::MAX)
-        }
-    };
-    out.sort_by(|a, b| used(b).total_cmp(&used(a)));
-    out
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out.into_iter().map(|(tab, _)| tab).collect()
 }
 
 /// Longest to wait for a pressed tab to report itself shown.
@@ -786,60 +787,59 @@ mod tests {
         assert_eq!(essential, [true, true, false, false]);
     }
 
-    /// A candidate named `tab`: shown, essential, loaded, last used at.
-    fn candidate(
-        tab: &'static str,
-        (shown, essential, loaded): (bool, bool, bool),
-        used: Option<f64>,
-    ) -> Candidate<&'static str> {
-        let files = Files {
+    /// A tab: its name, whether it is shown, whether it is an essential.
+    type Named = (&'static str, bool, bool);
+
+    fn state(loaded: bool, pinned: bool, used: Option<f64>) -> State {
+        State {
             loaded,
+            pinned,
             used,
-            ..Files::default()
-        };
-        Candidate {
-            tab,
-            shown,
-            essential,
-            files,
         }
     }
 
-    fn picked(tabs: Vec<Candidate<&'static str>>) -> Vec<&'static str> {
-        pick(tabs.into_iter()).into_iter().map(|c| c.tab).collect()
+    fn picked(tabs: Vec<(Named, State)>) -> Vec<&'static str> {
+        let picked = pick(tabs.into_iter(), |t| (t.1, t.2));
+        picked.into_iter().map(|t| t.0).collect()
     }
 
     #[test]
-    fn open_essentials_are_listed_and_unloaded_ones_are_not() {
+    fn essentials_and_pinned_tabs_are_listed_only_while_open() {
         let tabs = vec![
-            candidate("loaded", (false, true, true), Some(2.0)),
+            (("essential", false, true), state(true, true, Some(3.0))),
             // Used since, then unloaded: last use alone would list it.
-            candidate("unloaded", (false, true, false), Some(3.0)),
-            candidate("not in the file", (false, true, false), None),
-            candidate("regular", (true, false, true), Some(4.0)),
-            candidate("unloaded pin", (false, false, false), Some(1.0)),
+            (("unloaded", false, true), state(false, true, Some(5.0))),
+            (("not in the file", false, true), State::default()),
+            (("regular", true, false), state(true, false, Some(4.0))),
+            (("pin", false, false), state(true, true, Some(2.0))),
+            (
+                ("unloaded pin", false, false),
+                state(false, true, Some(6.0)),
+            ),
+            // Not pinned, so it is only in the sidebar because it is open.
+            (("restored", false, false), state(false, false, Some(1.0))),
         ];
-        assert_eq!(picked(tabs), ["regular", "loaded", "unloaded pin"]);
+        assert_eq!(picked(tabs), ["regular", "essential", "pin", "restored"]);
         // The shown tab is open, whatever the file says.
-        let tabs = vec![candidate("shown", (true, true, false), None)];
+        let tabs = vec![(("shown", true, true), state(false, true, None))];
         assert_eq!(picked(tabs), ["shown"]);
     }
 
     #[test]
     fn tabs_are_in_order_of_last_use() {
         let tabs = vec![
-            candidate("old", (false, false, true), Some(1.0)),
-            candidate("just opened", (false, false, false), None),
-            candidate("recent", (false, false, true), Some(9.0)),
+            (("old", false, false), state(true, false, Some(1.0))),
+            (("just opened", false, false), State::default()),
+            (("recent", false, false), state(true, false, Some(9.0))),
             // The file is some seconds behind.
-            candidate("shown", (true, false, true), Some(5.0)),
+            (("shown", true, false), state(true, false, Some(5.0))),
         ];
         assert_eq!(picked(tabs), ["shown", "just opened", "recent", "old"]);
     }
 
     #[test]
     fn tabs_keep_the_browsers_order_without_a_session_file() {
-        let tabs = ["a", "b", "c"].map(|t| candidate(t, (false, false, false), None));
+        let tabs = ["a", "b", "c"].map(|t| ((t, false, false), State::default()));
         assert_eq!(picked(tabs.into()), ["a", "b", "c"]);
     }
 

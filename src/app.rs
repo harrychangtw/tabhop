@@ -16,7 +16,7 @@ use crate::tabs::{self, FullTree, Tab};
 use crate::tap;
 use crate::thumbs::{self, Backend, Shot};
 use crate::windows::{self, Window};
-use crate::zen::{self, Files};
+use crate::zen::{self, Session};
 use block2::RcBlock;
 use dispatch2::{
     _dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchQueueGlobalPriority,
@@ -36,7 +36,6 @@ use objc2_foundation::{
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -77,6 +76,8 @@ struct State {
 struct TabView {
     /// The read it came from, so its favicons find it.
     read: u64,
+    /// When its key was pressed.
+    pressed: Instant,
     win: Window,
     tabs: Vec<TabRow>,
     sel: usize,
@@ -624,10 +625,8 @@ impl State {
             let session = std::thread::spawn(zen::session);
             let (tree, read) = tabs::open(w.pid, &w.el);
             let session = session.join().ok().flatten();
-            let (tabs, files): (Vec<Tab>, Vec<Files>) =
-                tabs::list(w.pid, read.found.tabs, session.as_deref())
-                    .into_iter()
-                    .unzip();
+            let tabs = tabs::list(w.pid, read.found.tabs, session.as_deref());
+            let ids: Vec<String> = tabs.iter().map(|t| t.id.clone()).collect();
             let loading = thumbs::Cancel::default();
             let out = TabRead {
                 tabs,
@@ -639,7 +638,10 @@ impl State {
             };
             on_main(move |st| st.tabs_read(n, w, out));
             // Titles first; decoding favicons and page images after.
-            load_images(n, files, scale, tiles, &loading);
+            load_images(n, &ids, session.as_deref(), scale, tiles, &loading);
+            // Reading the session file takes megabytes that would stay with this process.
+            drop(session);
+            unsafe { crate::ffi::malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         });
         if !spawned {
             self.reading = None;
@@ -667,6 +669,7 @@ impl State {
             self.note = None;
             self.tabs = Some(TabView {
                 read: n,
+                pressed,
                 sel: out.tabs.iter().position(|t| t.shown).unwrap_or(0),
                 moved: false,
                 tabs: out
@@ -745,8 +748,9 @@ impl State {
         }
         if last && let Some(tr) = &self.trace {
             eprintln!(
-                "tab_images t={:.3} footprint_mb={:.1}",
+                "tab_images t={:.3} after_press_ms={:.2} footprint_mb={:.1}",
                 tr.started.elapsed().as_secs_f64(),
+                ms(v.pressed.elapsed()),
                 footprint_mb()
             );
         }
@@ -928,7 +932,7 @@ impl State {
     }
 
     /// Closes the selected tab of a tab list and drops its row. A tab Zen would not close
-    /// keeps its row. The last tab closed goes back to the windows.
+    /// keeps its row, and so does an essential, which is never closed from here. The last tab closed goes back to the windows.
     fn close_tab(&mut self) {
         let Some(v) = self.tabs.as_mut() else {
             return;
@@ -937,7 +941,7 @@ impl State {
         if !v
             .tabs
             .get(v.sel)
-            .is_some_and(|row| tabs::close(&row.tab.el))
+            .is_some_and(|row| !row.tab.essential && tabs::close(&row.tab.el))
         {
             return;
         }
@@ -1019,36 +1023,38 @@ fn screen_scale() -> f64 {
         .map_or(2.0, |s| s.backingScaleFactor())
 }
 
-/// Decodes the favicons of tab read `n`, then, with `tiles`, the images of its pages, and
-/// hands them to the panel: all favicons at once, each page image as it is ready. For a
-/// worker thread; stops once `loading` is cancelled.
-fn load_images(n: u64, files: Vec<Files>, scale: f64, tiles: bool, loading: &thumbs::Cancel) {
-    let icons = files
-        .iter()
-        .map(|f| {
-            let icon = f.icon.as_deref().filter(|_| !loading.cancelled());
-            (
-                icon.and_then(|bytes| images::icon(bytes, panel::LARGEST_ICON * scale)),
-                f.thumb.is_some(),
-            )
-        })
-        .collect();
-    on_main(move |st| st.tab_icons(n, icons));
-    if !tiles {
-        return;
-    }
-    let room = (panel::THUMB.0 * scale, panel::THUMB.1 * scale);
-    let pages: Vec<(usize, PathBuf)> = files
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, f)| Some((i, f.thumb?)))
-        .collect();
-    for (k, (i, path)) in pages.iter().enumerate() {
+/// Decodes the favicons of the tabs `ids` of tab read `n`, then, with `tiles`, the images of
+/// their pages, and hands them to the panel: all favicons at once, each page image as it is
+/// ready. For a worker thread; stops once `loading` is cancelled.
+fn load_images(
+    n: u64,
+    ids: &[String],
+    session: Option<&Session>,
+    scale: f64,
+    tiles: bool,
+    loading: &thumbs::Cancel,
+) {
+    let mut pages = Vec::new();
+    let mut icons = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
         if loading.cancelled() {
             return;
         }
-        let (i, image, last) = (*i, images::png(path, room), k + 1 == pages.len());
-        on_main(move |st| st.tab_thumb(n, i, image, last));
+        let bytes = session.and_then(|s| s.icon(id));
+        let icon = bytes.and_then(|b| images::icon(&b, panel::LARGEST_ICON * scale));
+        let page = session.filter(|_| tiles).and_then(|s| s.thumb(id));
+        icons.push((icon, page.is_some()));
+        pages.extend(page.map(|path| (i, path)));
+    }
+    on_main(move |st| st.tab_icons(n, icons));
+    let room = (panel::THUMB.0 * scale, panel::THUMB.1 * scale);
+    let last = pages.len().saturating_sub(1);
+    for (k, (i, path)) in pages.into_iter().enumerate() {
+        if loading.cancelled() {
+            return;
+        }
+        let image = images::png(&path, room);
+        on_main(move |st| st.tab_thumb(n, i, image, k == last));
     }
 }
 

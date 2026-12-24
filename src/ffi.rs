@@ -212,6 +212,9 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn mach_absolute_time() -> u64;
+    /// Gives freed memory back to the system; a null zone is all of them, a goal of 0 as much
+    /// as possible.
+    pub fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
     /// CommonCrypto's MD5, 16 bytes into `digest`.
     pub fn CC_MD5(data: *const c_void, len: u32, digest: *mut u8) -> *mut u8;
 }
