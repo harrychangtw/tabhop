@@ -58,7 +58,10 @@ pub enum Command {
     /// Up or down a row: in a grid of tiles a whole row, in a list one item.
     Row(i32),
     /// Down a row, or from the last one into the selected Zen window's tabs.
-    DownOrTabs,
+    /// Holding the key (`repeat`) only moves.
+    DownOrTabs {
+        repeat: bool,
+    },
     Commit,
     Cancel,
     /// Minimise the selected window; the panel stays open.
@@ -134,9 +137,8 @@ impl Switch {
                             Some(Command::Commit)
                         }
                         KEY_UP | KEY_I => Some(Command::Row(-1)),
-                        // Holding K only moves down, and never runs on into the tabs.
-                        KEY_K if !repeat => Some(Command::DownOrTabs),
-                        KEY_DOWN | KEY_K => Some(Command::Row(1)),
+                        KEY_DOWN => Some(Command::Row(1)),
+                        KEY_K => Some(Command::DownOrTabs { repeat }),
                         KEY_LEFT | KEY_J => Some(Command::Back),
                         KEY_RIGHT | KEY_L => Some(Command::Move(1)),
                         // Holding it toggles once, never back and forth.
@@ -274,11 +276,14 @@ mod tests {
             (KEY_I, Command::Row(-1)),
             (KEY_J, Command::Back),
             (KEY_L, Command::Move(1)),
-            (KEY_K, Command::DownOrTabs),
+            (KEY_K, Command::DownOrTabs { repeat: false }),
         ] {
             assert_eq!(s.feed(down(key, true, false)), eat(Some(command)));
         }
-        assert_eq!(s.feed(again(KEY_K)), eat(Some(Command::Row(1))));
+        assert_eq!(
+            s.feed(again(KEY_K)),
+            eat(Some(Command::DownOrTabs { repeat: true }))
+        );
         assert_eq!(s.feed(again(KEY_L)), eat(Some(Command::Move(1))));
     }
 

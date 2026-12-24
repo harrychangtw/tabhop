@@ -7,14 +7,14 @@ use std::ops::Range;
 
 /// The JSON text of top-level member `key` of the `mozLz40` file `src`: a magic, the decoded
 /// size, then one LZ4 block. `None` if the member is not there or the file is malformed or
-/// cut short before its end; what follows it is not checked.
+/// cut short before its end, or larger than `MOST`; what follows it is not checked.
 pub fn member(mut src: impl BufRead, key: &str) -> Option<Vec<u8>> {
     let mut head = [0u8; 12];
     src.read_exact(&mut head).ok()?;
     let size = u32::from_le_bytes(head.strip_prefix(b"mozLz40\0")?.try_into().ok()?);
     let mut find = Find::new(key);
     let mut at = None;
-    let mut json = lz4_block(src, size as usize, |out| {
+    let mut json = lz4_block(src, (size as usize).min(MOST), |out| {
         at = find.advance(out);
         at.is_some()
     })?;
@@ -23,6 +23,10 @@ pub fn member(mut src: impl BufRead, key: &str) -> Option<Vec<u8>> {
     json.drain(..at.start);
     Some(json)
 }
+
+/// The most decoded: a damaged file can claim, and grow to, any size. Session files are a
+/// few megabytes.
+const MOST: usize = 128 << 20;
 
 /// How much more is decoded between two looks at it.
 const STEP: usize = 64 * 1024;
@@ -38,6 +42,9 @@ fn lz4_block(
     let mut seen = 0;
     while let Some(token) = byte(&mut src) {
         let lit = length(&mut src, token >> 4)?;
+        if out.len() + lit > size {
+            return None;
+        }
         copy(&mut src, lit, &mut out)?;
         let Some(low) = byte(&mut src) else {
             // The last sequence has no match.
@@ -225,7 +232,8 @@ mod tests {
         // Offset 0, and an offset before the start.
         assert!(lz4(&[0x10, b'a', 0, 0, 0x00], 6).is_none());
         assert!(lz4(&[0x10, b'a', 5, 0, 0x00], 6).is_none());
-        // Truncated literals, and a size that does not match.
+        // More literals than the size, then truncated ones, and a size that does not match.
+        assert!(lz4(b"\x50hello", 4).is_none());
         assert!(lz4(b"\x50hel", 5).is_none());
         assert!(lz4(b"\x50hello", 6).is_none());
     }

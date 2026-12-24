@@ -19,8 +19,9 @@ use crate::windows::{self, Window};
 use crate::zen::{self, Session};
 use block2::RcBlock;
 use dispatch2::{
-    _dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchQueueGlobalPriority,
-    DispatchRetained, DispatchSource, DispatchTime, GlobalQueueIdentifier,
+    _dispatch_source_type_signal, _dispatch_source_type_timer, DispatchObject, DispatchQueue,
+    DispatchQueueGlobalPriority, DispatchRetained, DispatchSource, DispatchTime,
+    GlobalQueueIdentifier,
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -33,7 +34,7 @@ use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSObjectProtocol,
     NSOperationQueue, NSSize, NSString,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -192,8 +193,8 @@ pub fn bench(n: usize) {
     });
     for i in 0..n {
         let at = BENCH_EVERY * (i as u32 + 1);
-        after(at, || handle(Command::Open { back: false }, Instant::now()));
-        after(at + BENCH_OPEN, || handle(Command::Cancel, Instant::now()));
+        after_exactly(at, || handle(Command::Open { back: false }, Instant::now()));
+        after_exactly(at + BENCH_OPEN, || handle(Command::Cancel, Instant::now()));
     }
     after(BENCH_EVERY * (n as u32 + 2), || {
         STATE.with_borrow(|s| {
@@ -221,6 +222,33 @@ pub fn bench_summary(opens: &[OpenTimes]) -> String {
         ready.len(),
         seen.len(),
     )
+}
+
+/// Runs `f` on the main thread after `delay`, once, on time to well under a millisecond.
+/// `after` may be a tenth of the delay late, so that macOS can group wake-ups.
+fn after_exactly(delay: Duration, f: impl FnOnce() + Send + 'static) {
+    /// `DISPATCH_TIMER_STRICT`.
+    const STRICT: usize = 1;
+    let timer = unsafe {
+        DispatchSource::new(
+            &raw const _dispatch_source_type_timer as *mut _,
+            0,
+            STRICT,
+            Some(DispatchQueue::main()),
+        )
+    };
+    // The handler keeps the timer alive until it has run.
+    let once = Cell::new(Some((timer.clone(), f)));
+    let block = RcBlock::new(move || {
+        if let Some((timer, f)) = once.take() {
+            timer.cancel();
+            f();
+        }
+    });
+    unsafe { timer.set_event_handler_with_block(RcBlock::as_ptr(&block)) };
+    let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::NOW);
+    timer.set_timer(when, u64::MAX, 0);
+    timer.activate();
 }
 
 /// Runs `f` on the main thread after `delay`, once.
@@ -415,7 +443,7 @@ fn handle(c: Command, at: Instant) {
             Command::Open { back } => st.open(back, at),
             Command::Move(d) => st.step(d),
             Command::Row(d) => st.step_row(d),
-            Command::DownOrTabs => st.down_or_tabs(at),
+            Command::DownOrTabs { repeat } => st.down_or_tabs(repeat, at),
             Command::Tabs => st.toggle_tabs(at),
             Command::Back => st.back(),
             Command::Commit => st.commit(),
@@ -460,7 +488,7 @@ impl State {
         if let Some(backend) = backend {
             self.capture(backend, g);
         }
-        after(SHOW_DELAY, move || {
+        after_exactly(SHOW_DELAY, move || {
             STATE.with_borrow_mut(|s| {
                 if let Some(st) = s.as_mut() {
                     st.show(g);
@@ -597,10 +625,13 @@ impl State {
     }
 
     /// K: down a row, or from the last row of the windows into a Zen window's tabs.
-    fn down_or_tabs(&mut self, at: Instant) {
+    /// Held down (`repeat`) it stops there, and leaves a read it started alone.
+    fn down_or_tabs(&mut self, repeat: bool, at: Instant) {
         let last = mru::on_last_row(self.sel, self.panel.columns(), self.items.len());
         if self.tabs.is_none() && last && self.selected_zen().is_some() {
-            self.toggle_tabs(at);
+            if !repeat {
+                self.toggle_tabs(at);
+            }
         } else {
             self.step_row(1);
         }

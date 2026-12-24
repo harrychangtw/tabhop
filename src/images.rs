@@ -28,9 +28,17 @@ fn size(image: &Cf) -> (f64, f64) {
 /// The last chunk of every whole PNG, `IEND`, which is always the same.
 const PNG_END: &[u8] = b"\0\0\0\0IEND\xae\x42\x60\x82";
 
+/// The most pixels decoded for one small image, and bytes read: Zen's are 560 by 380. A
+/// damaged file can claim any size.
+const MOST_PIXELS: f64 = 16e6;
+const MOST_BYTES: u64 = 32 << 20;
+
 /// The PNG at `path`, scaled down to fit in `room` pixels. `None` if it is missing, not an
-/// image, or cut short, which ImageIO would draw part blank.
+/// image, far too large, or cut short, which ImageIO would draw part blank.
 pub fn png(path: &Path, room: (f64, f64)) -> Option<Cf> {
+    if std::fs::metadata(path).ok()?.len() > MOST_BYTES {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
     if !bytes.ends_with(PNG_END) {
         return None;
@@ -47,7 +55,11 @@ pub fn png(path: &Path, room: (f64, f64)) -> Option<Cf> {
             0,
             std::ptr::null(),
         ))?;
+        // Known without decoding.
         let (w, h) = size(&image);
+        if w * h > MOST_PIXELS {
+            return None;
+        }
         scale_to(&image, shrink(w, h, room))
     }
 }
@@ -74,6 +86,9 @@ pub fn icon(bytes: &[u8], side: f64) -> Option<Cf> {
         let cg = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
         let cg = Cf::retain((&raw const *cg).cast());
         let (w, h) = size(&cg);
+        if w * h > MOST_PIXELS {
+            return None;
+        }
         let by = (room / w.max(h)).min(1.0);
         let (w, h) = (w * by, h * by);
         let canvas = (w.max(h) / ICON_FILL).round().max(1.0);
@@ -146,6 +161,11 @@ mod tests {
         let whole = noise(560, 380);
         assert_eq!(read("half.png", &whole[..whole.len() / 2]), None);
         assert_eq!(read("head.png", &whole[..60]), None);
+        // Whole, but claiming to be 30000 by 30000.
+        let mut huge = whole.clone();
+        huge[16..20].copy_from_slice(&30_000u32.to_be_bytes());
+        huge[20..24].copy_from_slice(&30_000u32.to_be_bytes());
+        assert_eq!(read("huge.png", &huge), None);
         // An end without the image before it.
         assert_eq!(read("end.png", &whole[whole.len() - 40..]), None);
     }
