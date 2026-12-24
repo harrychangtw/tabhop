@@ -157,18 +157,31 @@ fn sl_grab(wid: u32) -> Option<Cf> {
     }
 }
 
-/// The colour space to redraw `image` in: its own, as converting every pixel to another costs
-/// more than scaling them; device RGB if its own is not one a canvas can have.
-fn canvas_space(image: &Cf) -> Option<Cf> {
+/// An empty 8-bit canvas of `size` pixels, in the colour space of `image`: converting every
+/// pixel to another costs more than scaling them. Device RGB if that space is not one such a
+/// canvas can have, or is an HDR one.
+fn canvas(size: (usize, usize), image: &Cf) -> Option<Cf> {
     unsafe {
+        let new = |space: CFTypeRef| {
+            Cf::new(CGBitmapContextCreate(
+                std::ptr::null_mut(),
+                size.0,
+                size.1,
+                8,
+                0,
+                space,
+                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
+            ))
+        };
         let own = CGImageGetColorSpace(image.0);
-        if !own.is_null()
+        let fits = !own.is_null()
             && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB
             && CGColorSpaceSupportsOutput(own)
-        {
-            return Some(Cf::retain(own));
-        }
-        Cf::new(CGColorSpaceCreateDeviceRGB())
+            && !CGColorSpaceUsesExtendedRange(own)
+            && !CGColorSpaceUsesITUR_2100TF(own);
+        fits.then(|| new(own))
+            .flatten()
+            .or_else(|| new(Cf::new(CGColorSpaceCreateDeviceRGB())?.0))
     }
 }
 
@@ -186,16 +199,7 @@ pub fn scale_to(image: &Cf, size: (usize, usize)) -> Option<Cf> {
 /// A clear canvas of `size` pixels with `image` drawn in `at`.
 pub fn draw_on(size: (usize, usize), image: &Cf, at: CGRect) -> Option<Cf> {
     unsafe {
-        let cs = canvas_space(image)?;
-        let ctx = Cf::new(CGBitmapContextCreate(
-            std::ptr::null_mut(),
-            size.0,
-            size.1,
-            8,
-            0,
-            cs.0,
-            kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
-        ))?;
+        let ctx = canvas(size, image)?;
         CGContextSetInterpolationQuality(ctx.0, kCGInterpolationMedium);
         CGContextDrawImage(ctx.0, at, image.0);
         Cf::new(CGBitmapContextCreateImage(ctx.0))
@@ -386,5 +390,36 @@ mod tests {
         assert!(!seen.cancelled());
         c.cancel();
         assert!(seen.cancelled());
+    }
+
+    #[test]
+    fn images_in_any_colour_space_are_scaled() {
+        unsafe extern "C" {
+            static kCGColorSpaceDisplayP3: CFTypeRef;
+            static kCGColorSpaceExtendedLinearSRGB: CFTypeRef;
+            static kCGColorSpaceITUR_2100_PQ: CFTypeRef;
+            static kCGColorSpaceGenericGrayGamma2_2: CFTypeRef;
+            fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
+            fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
+        }
+        // 16-bit float RGBA, as HDR captures are, and 8-bit gray without alpha.
+        const FLOAT: (usize, u32) = (16, 1 | 1 << 8 | 1 << 12);
+        const GRAY: (usize, u32) = (8, 0);
+        unsafe {
+            for (name, (bits, info), keeps) in [
+                (kCGColorSpaceDisplayP3, FLOAT, true),
+                (kCGColorSpaceExtendedLinearSRGB, FLOAT, false),
+                (kCGColorSpaceITUR_2100_PQ, FLOAT, false),
+                (kCGColorSpaceGenericGrayGamma2_2, GRAY, false),
+            ] {
+                let space = Cf::new(CGColorSpaceCreateWithName(name)).unwrap();
+                let none = std::ptr::null_mut();
+                let ctx = Cf::new(CGBitmapContextCreate(none, 8, 8, bits, 0, space.0, info));
+                let image = Cf::new(CGBitmapContextCreateImage(ctx.unwrap().0)).unwrap();
+                let small = scale_to(&image, (4, 4)).unwrap();
+                let same = CFEqual(CGImageGetColorSpace(small.0), space.0) != 0;
+                assert_eq!((CGImageGetWidth(small.0), same), (4, keeps));
+            }
+        }
     }
 }

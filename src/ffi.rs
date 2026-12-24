@@ -131,6 +131,8 @@ unsafe extern "C" {
     pub fn CGImageGetColorSpace(image: CFTypeRef) -> CFTypeRef;
     pub fn CGColorSpaceGetModel(space: CFTypeRef) -> i32;
     pub fn CGColorSpaceSupportsOutput(space: CFTypeRef) -> bool;
+    pub fn CGColorSpaceUsesExtendedRange(space: CFTypeRef) -> bool;
+    pub fn CGColorSpaceUsesITUR_2100TF(space: CFTypeRef) -> bool;
     pub fn CGImageGetWidth(image: CFTypeRef) -> usize;
     pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
     pub fn CGContextSetInterpolationQuality(ctx: CFTypeRef, quality: i32);
