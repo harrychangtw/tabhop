@@ -92,10 +92,10 @@ Tabhop makes no network connections.
 | Shift+3, 4 or 5 | Take a screenshot as usual; Cmd+Shift+3 keeps the panel in it |
 
 Cmd+backtick replaces macOS's own shortcut for the next window of an app while Tabhop runs; no
-system setting is changed. A quick tap goes to the app's previous window, or in Zen to the tab used before
-this one; if you type or click elsewhere before Zen has answered, it stays where you are. Minimised
-windows count too, after the others. With nothing to switch to, it does nothing. With Ctrl or Option also held, the keys go to
-the app as usual.
+system setting is changed. A quick tap goes to the app's previous window, or in Zen to the tab
+used before this one; if you type or click elsewhere before Zen has answered, it stays where you
+are. Minimised windows count too, after the others. With nothing to switch to, it does nothing.
+With Ctrl or Option also held, the keys go to the app as usual.
 
 The panel opens on the screen under the pointer. Minimised windows and the windows of hidden apps
 come last. A window you minimise with M moves to the end of the list and stays minimised when you let go
