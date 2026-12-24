@@ -452,6 +452,38 @@ pub fn press(tab: &Cf) -> bool {
     true
 }
 
+/// How deep under a tab to look for its close button.
+const CLOSE_DEPTH: usize = 3;
+
+/// The close button under a tab: Gecko gives it the class `tab-close-button`.
+fn close_button(node: &Cf, depth: usize) -> Option<Cf> {
+    for child in node.children() {
+        let classes = ax::attr(&child, "AXDOMClassList")
+            .map(|arr| {
+                array_items(arr.0)
+                    .into_iter()
+                    .filter_map(string_of)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if classes.iter().any(|c| c == "tab-close-button") {
+            return Some(child);
+        }
+        if depth > 1
+            && let Some(found) = close_button(&child, depth - 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Closes a tab by pressing its close button. False if it has none or the press failed.
+pub fn close(tab: &Cf) -> bool {
+    close_button(tab, CLOSE_DEPTH)
+        .is_some_and(|b| ax::perform(&b, "AXPress") == crate::ffi::kAXErrorSuccess)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

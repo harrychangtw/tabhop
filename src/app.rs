@@ -412,10 +412,12 @@ fn handle(c: Command, at: Instant) {
             Command::Back => st.back(),
             Command::Commit => st.commit(),
             Command::Cancel => st.close(),
-            // M and Q act on windows only, never on Zen from its tab list.
+            // M and Q act on windows only, never on Zen from its tab list; W closes a tab there.
             Command::Minimize if st.tabs.is_none() => st.minimize(),
             Command::Quit if st.tabs.is_none() => st.quit(),
             Command::Minimize | Command::Quit => {}
+            Command::Close if st.tabs.is_some() => st.close_tab(),
+            Command::Close => st.close_window(),
         }
     });
 }
@@ -815,17 +817,24 @@ impl State {
         }
     }
 
-    /// Minimises the selected window and keeps its row, so the selection does not jump.
+    /// Minimises the selected window and moves its row to the end, as minimised windows
+    /// come last; the selection stays in place, on the next window.
     fn minimize(&mut self) {
         // A read in flight is for a window that is no longer there to drill into.
         self.reading = None;
         let Some(w) = self.items.get_mut(self.sel) else {
             return;
         };
-        if !w.minimized && windows::minimize(w) {
-            w.minimized = true;
-            self.minimized_now.insert(w.wid);
-            self.model.apply(Event::Minimized(w.wid, true));
+        if w.minimized || !windows::minimize(w) {
+            return;
+        }
+        w.minimized = true;
+        self.minimized_now.insert(w.wid);
+        self.model.apply(Event::Minimized(w.wid, true));
+        let row = self.items.remove(self.sel);
+        self.items.push(row);
+        if self.panel.visible {
+            self.draw();
         }
     }
 
@@ -838,6 +847,26 @@ impl State {
         };
         windows::quit_app(pid);
         self.items.retain(|w| w.pid != pid);
+        self.after_rows_dropped();
+    }
+
+    /// Closes the selected window and drops its row. A window that asks to save first stays
+    /// open; it shows again next time.
+    fn close_window(&mut self) {
+        self.reading = None;
+        let Some(w) = self.items.get(self.sel) else {
+            return;
+        };
+        if !windows::close(w) {
+            return;
+        }
+        self.items.remove(self.sel);
+        self.after_rows_dropped();
+    }
+
+    /// Hides the panel once nothing is left in it, or keeps the selection in range and
+    /// draws the rows left.
+    fn after_rows_dropped(&mut self) {
         if self.items.is_empty() {
             // Nothing left to show. The switcher stays open until Cmd is released, as the
             // tap sees it, so both sides close together.
@@ -848,6 +877,38 @@ impl State {
         if self.panel.visible {
             self.draw();
         }
+    }
+
+    /// Closes the selected tab of a tab list and drops its row. A tab Zen would not close
+    /// keeps its row. The last tab closed goes back to the windows.
+    fn close_tab(&mut self) {
+        let Some(v) = self.tabs.as_mut() else {
+            return;
+        };
+        let t = Instant::now();
+        if !v
+            .tabs
+            .get(v.sel)
+            .is_some_and(|row| tabs::close(&row.tab.el))
+        {
+            return;
+        }
+        v.tabs.remove(v.sel);
+        if let Some(tr) = &self.trace {
+            eprintln!(
+                "close_tab t={:.3} ms={:.2} left={}",
+                tr.started.elapsed().as_secs_f64(),
+                ms(t.elapsed()),
+                v.tabs.len()
+            );
+        }
+        if v.tabs.is_empty() {
+            self.back();
+            return;
+        }
+        v.sel = v.sel.min(v.tabs.len() - 1);
+        v.moved = true;
+        self.draw();
     }
 
     fn close(&mut self) {

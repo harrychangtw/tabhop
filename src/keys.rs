@@ -12,6 +12,7 @@ pub const KEY_DOWN: u16 = 125;
 pub const KEY_UP: u16 = 126;
 pub const KEY_M: u16 = 46;
 pub const KEY_Q: u16 = 12;
+pub const KEY_W: u16 = 13;
 pub const KEY_CMD_RIGHT: u16 = 54;
 /// 3, 4 and 5: with Cmd+Shift, macOS's screenshot keys.
 pub const KEY_SCREENSHOT: [u16; 3] = [20, 21, 23];
@@ -57,6 +58,8 @@ pub enum Command {
     Minimize,
     /// Quit the selected window's app; the panel stays open.
     Quit,
+    /// Close the selected window, or the selected tab in a tab list; the panel stays open.
+    Close,
 }
 
 /// The tap's verdict on one event.
@@ -129,10 +132,11 @@ impl Switch {
                         KEY_RIGHT => Some(Command::Move(1)),
                         // Holding it toggles once, never back and forth.
                         KEY_GRAVE if !repeat => Some(Command::Tabs),
-                        // Holding M or Q acts once, never on the next row too.
+                        // Holding M, Q or W acts once, never on the next row too.
                         KEY_M if !repeat => Some(Command::Minimize),
                         KEY_Q if !repeat => Some(Command::Quit),
-                        // Any other key is swallowed so Cmd+Q or Cmd+W never reach an app
+                        KEY_W if !repeat => Some(Command::Close),
+                        // Any other key is swallowed so no Cmd shortcut reaches an app
                         // behind the panel.
                         _ => None,
                     }
@@ -300,25 +304,28 @@ mod tests {
     #[test]
     fn other_keys_are_swallowed_only_while_open() {
         let mut s = Switch::default();
-        const KEY_W: u16 = 13;
-        assert_eq!(s.feed(down(KEY_W, true, false)), PASS);
-        assert_eq!(s.feed(Input::Up { key: KEY_W }), PASS);
+        const KEY_E: u16 = 14;
+        assert_eq!(s.feed(down(KEY_E, true, false)), PASS);
+        assert_eq!(s.feed(Input::Up { key: KEY_E }), PASS);
         assert_eq!(s.feed(down(KEY_ESC, false, false)), PASS);
         s.feed(down(KEY_TAB, true, false));
-        assert_eq!(s.feed(down(KEY_W, true, false)), eat(None));
-        assert_eq!(s.feed(Input::Up { key: KEY_W }), eat(None));
+        assert_eq!(s.feed(down(KEY_E, true, false)), eat(None));
+        assert_eq!(s.feed(Input::Up { key: KEY_E }), eat(None));
     }
 
     #[test]
-    fn m_and_q_act_on_the_selection_only_while_open() {
+    fn m_q_and_w_act_on_the_selection_only_while_open() {
         let mut s = Switch::default();
         assert_eq!(s.feed(down(KEY_Q, true, false)), PASS);
         assert_eq!(s.feed(down(KEY_M, true, false)), PASS);
+        assert_eq!(s.feed(down(KEY_W, true, false)), PASS);
         s.feed(down(KEY_TAB, true, false));
         assert_eq!(
             s.feed(down(KEY_M, true, false)),
             eat(Some(Command::Minimize))
         );
+        assert_eq!(s.feed(down(KEY_W, true, false)), eat(Some(Command::Close)));
+        assert_eq!(s.feed(again(KEY_W)), eat(None));
         assert_eq!(s.feed(down(KEY_Q, true, false)), eat(Some(Command::Quit)));
         assert!(s.is_open());
         assert_eq!(s.feed(Input::Up { key: KEY_Q }), eat(None));

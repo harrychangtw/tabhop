@@ -179,6 +179,13 @@ pub fn minimize(w: &Window) -> bool {
     ax::set_bool(&w.el, "AXMinimized", true) == crate::ffi::kAXErrorSuccess
 }
 
+/// Presses a window's close button, as Cmd+W would; the app may still ask to save first.
+/// False if the window has no close button or the press failed.
+pub fn close(w: &Window) -> bool {
+    ax::attr(&w.el, "AXCloseButton")
+        .is_some_and(|b| ax::perform(&b, "AXPress") == crate::ffi::kAXErrorSuccess)
+}
+
 /// Asks an app to quit, as Cmd+Q would; it may still ask to save first.
 pub fn quit_app(pid: i32) {
     if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
