@@ -3,7 +3,6 @@
 A light Cmd+Tab for macOS that switches windows, not apps. It lists every window on every Space,
 most recently used first, each with a thumbnail, its app icon and its title. Written in Rust.
 
-
 - **A quick tap** switches to the previous window without showing anything. Hold Cmd to see the panel.
 - **Windows on other Spaces** open without macOS's slide.
 - **Cmd+backtick** switches within the app in front, and between tabs in Zen Browser.
@@ -17,11 +16,12 @@ are times and CPU time, not energy.
 
 | What | Result | How |
 | --- | --- | --- |
-| CPU while idle | about 0.003% of one core, 0 idle wakeups | one 10-minute sample of the process's own counters |
+| CPU while idle | about 0.003% of one core, 0 idle wakeups | one 10-minute sample (one run) of the process's own counters, 7 windows |
 | CPU per opening | about 0.03 s | `tabhop bench 20` with 5 windows, start-up included, middle of three runs; the system's capture service and WindowServer not counted |
-| Tab to panel on screen | about 118 ms, of which 100 ms is the deliberate hold | median of the same kind of run, 20 openings, seen from outside the app |
+| Panel ready after the hold | 4 to 9 ms | `tabhop bench`, median of 30 openings in each of two runs at 8 to 12 windows; the 100 ms hold not counted |
+| Tab to panel on screen | about 118 ms, of which 100 ms is the deliberate hold | one run, 20 openings with 7 windows, keys posted by a script and seen from outside the app |
 | Last thumbnail in place | about 110 ms after Tab | `tabhop bench` with 15 windows, middle of three runs of 10 |
-| Memory | 19 MB idle, 30 MB at most | footprint over the CPU runs above |
+| Memory | 19 MB idle; 30 MB peak with 7 windows | footprint from the same one run as the idle sample, peaking during 20 openings |
 | Switch to a window on another Space | 31 to 38 ms, against 383 to 395 ms with macOS's slide | medians of 10 each way between two Spaces, before thumbnails were added |
 | Key press to Zen's tabs listed | 28 ms | median of 11 tries by hand, 2 or 3 tabs |
 
@@ -54,8 +54,18 @@ asks again after every build. To avoid that, make a certificate once:
 TABHOP_SIGN_ID="Tabhop Local" ./bundle.sh
 ```
 
-To update, quit Tabhop, delete `/Applications/Tabhop.app`, and run the last two lines of the
-install again.
+The author's own builds use a local certificate named `Flit Local Dev`, passed as
+`TABHOP_SIGN_ID="Flit Local Dev"`. A fresh clone needs no certificate; any name works.
+
+To update, quit Tabhop, delete `/Applications/Tabhop.app`, then pull, rebuild (with your
+`TABHOP_SIGN_ID` if you use a certificate) and install again:
+
+```sh
+git pull
+./bundle.sh
+ditto target/Tabhop.app /Applications/Tabhop.app
+open /Applications/Tabhop.app
+```
 
 ## Permissions
 
@@ -150,6 +160,8 @@ Click the stack of rectangles in the menu bar.
 
 ## Known limits
 
+- The selection is drawn in the system accent colour. With the graphite accent in dark mode over
+  a mid-grey desktop it is faint.
 - Instant Space switching works with one display. With more, the normal slide is used.
 - Letters and backtick are the keys in those places on a US keyboard, whatever your layout:
   backtick is the key above Tab there, and may be another key on yours.
